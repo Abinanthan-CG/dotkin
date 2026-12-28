@@ -1,0 +1,113 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 2.0.0)'
+        required: false
+        default: '2.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $v = $env:GITHUB_REF_NAME -replace '^v', ''
+          } elseif ('${{ github.event.inputs.version }}' -ne '') {
+            $v = '${{ github.event.inputs.version }}'
+          } else {
+            $v = '2.0.0'
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Fetch WebView2 SDK (1.0.4443.33)
+        shell: pwsh
+        run: |
+          $wvDir = Join-Path $PWD 'build\deps\webview2'
+          New-Item -ItemType Directory -Force -Path $wvDir | Out-Null
+          $nupkg = Join-Path $env:RUNNER_TEMP 'webview2.nupkg'
+          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg' -OutFile $nupkg
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($nupkg)
+          try {
+            $map = @{
+              'build/native/include/WebView2.h'                   = 'WebView2.h'
+              'build/native/include/WebView2EnvironmentOptions.h' = 'WebView2EnvironmentOptions.h'
+              'build/native/x64/WebView2LoaderStatic.lib'         = 'WebView2LoaderStatic.lib'
+              'LICENSE.txt'                                       = 'LICENSE.txt'
+            }
+            foreach ($kv in $map.GetEnumerator()) {
+              $entry = $zip.GetEntry($kv.Key)
+              if (-not $entry) { throw "Missing entry in WebView2 nupkg: $($kv.Key)" }
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $wvDir $kv.Value), $true)
+            }
+          } finally {
+            $zip.Dispose()
+            Remove-Item -Force -ErrorAction SilentlyContinue $nupkg
+          }
+          Get-ChildItem $wvDir | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Locate WASM toolchain (clang++ & wasm-ld)
+        shell: pwsh
+        run: |
+          $candidates = @()
+          foreach ($k in @('ANDROID_NDK_LATEST_HOME', 'ANDROID_NDK_HOME', 'ANDROID_NDK_ROOT')) {
+            $p = [Environment]::GetEnvironmentVariable($k)
+            if ($p -and (Test-Path $p)) {
+              $candidates += Get-ChildItem -Path (Join-Path $p 'toolchains\llvm\prebuilt\*\bin') -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+            }
+          }
+          if (Test-Path 'C:\Android\android-sdk\ndk') {
+            $candidates += Get-ChildItem -Path 'C:\Android\android-sdk\ndk\*\toolchains\llvm\prebuilt\*\bin' -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -ExpandProperty FullName
+          }
+          $candidates += 'C:\Program Files\LLVM\bin'
+          $found = $candidates | Where-Object { (Test-Path (Join-Path $_ 'clang++.exe')) -and (Test-Path (Join-Path $_ 'wasm-ld.exe')) } | Select-Object -First 1
+          if (-not $found) {
+            throw 'No clang++.exe + wasm-ld.exe found on runner.'
+          }
+          Write-Host "Using WASM_CLANG=$found"
+          "WASM_CLANG=$found" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build & Package
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\package-release.ps1 -Version "${{ steps.ver.outputs.version }}"
+          $expected = @(
+            "dist\Dotkin-Setup-${{ steps.ver.outputs.version }}.exe",
+            "dist\Dotkin-v${{ steps.ver.outputs.version }}-portable-x64.zip",
+            "dist\Dotkin-v${{ steps.ver.outputs.version }}-uiaccess-unsigned-x64.zip",
+            "dist\SHA256SUMS.txt"
+          )
+          foreach ($f in $expected) {
+            if (-not (Test-Path $f)) { throw "Expected release artifact missing: $f" }
+          }
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dotkin-v${{ steps.ver.outputs.version }}-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

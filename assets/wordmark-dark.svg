@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 218 68" width="218" height="68" role="img" aria-label="Dotkin">
+  <style>
+    .word {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 50px;
+      letter-spacing: -1.8px;
+    }
+    .dot-part { font-weight: 800; fill: #F0F4F8; }
+    .kin-part { font-weight: 700; fill: #E9B53A; }
+    .cursor-ring {
+      animation: pulse 2.8s ease-out infinite;
+      transform-origin: 24px 37px;
+    }
+    @keyframes pulse {
+      0%   { transform: scale(0.85); opacity: 0.72; }
+      70%  { transform: scale(1.95); opacity: 0; }
+      100% { transform: scale(1.95); opacity: 0; }
+    }
+  </style>
+  <circle class="cursor-ring" cx="24" cy="37" r="9.5" fill="none" stroke="#E9B53A" stroke-width="2"/>
+  <circle cx="24" cy="37" r="9.5" fill="#F6F6F3"/>
+  <circle cx="24" cy="37" r="5.2" fill="#0D1117"/>
+  <text x="45" y="51" class="word"><tspan class="dot-part">dot</tspan><tspan class="kin-part">kin</tspan></text>
+</svg>

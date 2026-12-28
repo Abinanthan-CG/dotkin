@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Dotkin: home</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#BFDCDD;font:600 14px/1.3 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;color:#24393A}
+canvas{position:fixed;inset:0;width:100%;height:100%}#c{touch-action:none;cursor:grab}#c.thing{cursor:move}#c.pet{cursor:pointer}#c.held{cursor:grabbing}#c.tool{cursor:none}
+.cloud{position:fixed;left:-320px;fill:#E4F1F0;animation:drift linear infinite}.cloud g:first-child{fill:#ACCDD1}@keyframes drift{to{transform:translateX(calc(100vw + 640px))}}@media (prefers-reduced-motion:reduce){.cloud{animation:none;left:8%}}
+</style></head><body>
+<canvas id="ground"></canvas>
+<canvas id="c" tabindex="0" aria-label="The island where your pets live. Drag the grass, or use the arrow keys, to turn it. Drag a thing to move it. Stroke a pet, or click the yarn."></canvas>
+<script>
+"use strict";
+// ---------- the island, in the animals' units: x to the right, y up, z toward us. An animal is about 95 tall.
+const SIN=.374607,COS=.927184,TAU=Math.PI*2;                        // the same camera as the animals': 22 degrees from above
+const R=360,DEEP=205,MAX_PETS=3;
+// What stands on it. r = what nobody can walk through, room = what it needs for itself. A bed: open = the side one walks in from, high = how high one lies in it.
+const HOMES=[0,1,2].map(()=>({who:null}));                         // the three places; who lives there and in what bed: pets.js
+// Things people decorate with. r = what nobody can walk through, room = what it needs for itself, dark = its shadow, tall = for its picture in the tray
+const KINDS={oak:{name:"Tree",group:"garden",r:22,room:40,dark:34,size:272},cherry:{name:"Cherry tree",group:"garden",r:13,room:30,dark:22,size:182},pond:{name:"Pond",group:"garden",r:60,room:62,size:136,look:.42,likes:"watch"},pot:{name:"Flower cat",group:"garden",r:20,room:25,size:84,looks:3},shroom:{name:"Mushrooms",group:"garden",r:27,room:33,size:88,looks:2},paws:{name:"Paw stones",group:"garden",r:0,room:34,size:78,look:.5},
+  box:{name:"Box",group:"cosy",r:60,room:58,high:14,size:142,nap:1},tent:{name:"Tent",group:"cosy",r:66,room:66,high:14,size:182,nap:1},fire:{name:"Campfire",group:"cosy",r:34,room:42,size:88,likes:"watch"},lamp:{name:"Moon lamp",group:"cosy",r:26,room:34,size:104},lantern:{name:"Lantern",group:"cosy",r:14,room:22,size:108},
+  bowl:{name:"Food bowl",group:"play",r:13,room:30,size:62},post:{name:"Cat tower",group:"play",r:36,room:42,size:142,likes:"scratch"},cactus:{name:"Cactus",group:"play",r:28,room:34,size:126,likes:"scratch"}};
+const YARN={k:"yarn",id:"yarn",r:18,room:21,vx:0,vz:0,roll:0,tail:[]};let ITEMS=[],THINGS=[],SPOTS=[],SOLID=[],made=0;      // SPOTS = where one can go in and lie down
+const make=(k,x=0,z=0,v=0)=>Object.assign(Object.create(KINDS[k]),{k,v,no:made++,x,z,food:0,open:0,face:0,up:0,set:true,out:false});
+for(const o of [...HOMES,YARN])Object.assign(o,{x:0,z:0,open:0,face:0,up:0,set:false,out:false});
+const gather=()=>{THINGS=[...HOMES,YARN,...ITEMS];SPOTS=[...HOMES,...ITEMS.filter(o=>o.nap&&!o.out)];SOLID=ITEMS.filter(o=>!o.nap&&o.r&&!o.out)};
+const canvas=document.getElementById("c"),floor=document.getElementById("ground"),ctx=floor.getContext("2d");
+let S=1,D=1,cx=0,cy=0,turn=0,spin=0,bob=0;                              // S = pixels for one unit
+const dice=seed=>()=>((seed=Math.imul(seed^seed>>>15,2246822519)+0x9E3779B9|0)>>>0)/4294967296;
+const mix=(a,b,t)=>a+(b-a)*t,clamp=(x,a,b)=>Math.min(b,Math.max(a,x)),soft=(a,b,x)=>{x=clamp((x-a)/(b-a),0,1);return x*x*(3-2*x)};
+const spun=(x,z)=>{const c=Math.cos(turn),s=Math.sin(turn);return [x*c+z*s,z*c-x*s]};     // turned with the island: right, toward us
+const at=(x,y,z)=>{const [u,d]=spun(x,z);return [cx+u*S,cy+(d*SIN-y*COS)*S]};
+let SHAPE=[.03,0,.02,0,.012,0,0];                                       // the outline of this island: how far it swings, and where
+const coast=a=>R*(1+SHAPE[0]*Math.sin(2*a+SHAPE[1])+SHAPE[2]*Math.sin(3*a+SHAPE[3])+SHAPE[4]*Math.sin(5*a+SHAPE[5])+.005*Math.sin(9*a+SHAPE[6]));
+
+// ---------- the ground: a plain drawing, made new only when the island turns. Earth in three flat colours, and grass.
+const smooth=(pts,open)=>{                                               // a round line through points on the screen
+  const n=pts.length,m=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2];ctx.beginPath();
+  if(open){ctx.moveTo(...pts[0]);for(let i=1;i<n-1;i++)ctx.quadraticCurveTo(...pts[i],...m(pts[i],pts[i+1]));ctx.lineTo(...pts[n-1]);return}
+  ctx.moveTo(...m(pts[n-1],pts[0]));for(let i=0;i<n;i++)ctx.quadraticCurveTo(...pts[i],...m(pts[i],pts[(i+1)%n]));ctx.closePath()};
+const loop=(x,y,z,far,n=64)=>smooth(Array.from({length:n},(_,i)=>{const a=TAU*i/n,q=far(a);return at(x+q*Math.sin(a),y,z+q*Math.cos(a))}));   // any round shape on the floor
+const fill=c=>{ctx.fillStyle=c;ctx.fill()},line=(c,w=1.7)=>{ctx.lineJoin=ctx.lineCap="round";ctx.strokeStyle=c;ctx.lineWidth=w*S;ctx.stroke()};
+const under=(a,y)=>{const t=clamp(-y/DEEP,0,1);return coast(a)*Math.pow(1-Math.pow(t,3.1),.62)*(1+t*(.07*Math.sin(2*a+1.4)+.05*Math.sin(5*a+3)))};
+const side=(a,y)=>{const w=a+turn,k=Math.atan2(Math.sin(w),Math.cos(w)),r=under(a,y);return {k,p:[cx+Math.sin(k)*r*S,cy+(Math.cos(k)*r*SIN-y*COS)*S]}};
+const COLS=96;let low=[];                                               // for every direction: how far down one can see before the earth curves away
+const lowest=()=>{low=Array.from({length:COLS+1},(_,i)=>{const k=mix(-TAU/4,TAU/4,i/COLS),a=k-turn,need=Math.cos(k)*COS/SIN;let y=0;while(y>-DEEP+3&&(under(a,y)-under(a,y-3))/3<need)y-=3;return y})};
+function layer(top,bottom){ctx.beginPath();for(let i=0;i<=COLS;i++){const a=mix(-TAU/4,TAU/4,i/COLS)-turn;ctx[i?"lineTo":"moveTo"](...side(a,Math.max(top(a),low[i])).p)}for(let i=COLS;i>=0;i--){const a=mix(-TAU/4,TAU/4,i/COLS)-turn;ctx.lineTo(...side(a,Math.max(bottom(a),low[i])).p)}ctx.closePath()}
+const wave=(a,p)=>Math.sin(2*a+p)*8+Math.sin(5*a+p*2.1)*5+Math.sin(9*a+p*.7)*2.6;
+// The lawn has pieces in lighter and darker greens, and shade under the trees. Their borders are made of blades: a piece stands up behind, and in front the lawn grows into it.
+const LAWN="#88C769",SUN="#98D374",DIM="#7CBE64",SHADE="#70B561",DEEPER="#5AA358";let PIECES=[],LAWNS=[];
+const easy=(r,p,k=.13)=>a=>r*(1+k*Math.sin(2*a+p)+k*.6*Math.sin(3*a+2*p)+k*.3*Math.sin(5*a+p));
+const piece=(x,z,r,p,k,c,out)=>{const far=easy(r,p,k),n=Math.max(16,Math.round(TAU*r/5.5));return {x,z,far,c,out,P:Array.from({length:n},(_,i)=>{const a=TAU*i/n,q=far(a),j=Math.sin(i*12.9898+r)*43758.5;return [x+q*Math.sin(a),z+q*Math.cos(a),j-Math.floor(j)]})}};
+function lawns(){const trees=ITEMS.filter(o=>o.eggs&&!o.out).map(o=>o.k==="oak"?[o,100,.6]:[o,68,2]);LAWNS=[...PIECES,...trees.map(([o,r,p])=>piece(o.x+16,o.z+14,r,p,.13,SHADE,LAWN)),...trees.map(([o,r,p])=>piece(o.x+13,o.z+11,r*.62,p+1,.13,DEEPER,SHADE))];
+  LAWNS.forEach((l,i)=>l.blades=l.P.filter(([x,z])=>Math.hypot(x,z)<coast(Math.atan2(x,z))-13&&!LAWNS.slice(i+1).some(o=>Math.hypot(x-o.x,z-o.z)<o.far(Math.atan2(x-o.x,z-o.z))-3)));kept=NaN}
+function ground(){const all=()=>layer(()=>0,()=>-DEEP),q=SHAPE[1];ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,floor.width,floor.height);ctx.setTransform(D,0,0,D,0,0);lowest();
+  loop(0,0,0,coast);line("#fff",13);all();line("#fff",13);fill("#6E4A3F");layer(()=>0,a=>-104+wave(a,3.4+q)*1.7);fill("#865B47");layer(()=>0,a=>-54+wave(a,.4+q)*1.5);fill("#A17355");
+  layer(()=>1,a=>-15-5*Math.sin(8*a+.6)-3*Math.sin(13*a+2));fill("#5F9F4E");loop(0,0,0,coast,90);fill(LAWN);loop(0,0,0,a=>coast(a)-7,90);line("#A3D57E",2.2);
+  ctx.save();loop(0,0,0,a=>coast(a)-9,90);ctx.clip();for(const l of LAWNS){smooth(l.P.map(([x,z])=>at(x,0,z)));fill(l.c)}ctx.restore()}
+
+// ---------- everything that stands on it: eggs and small pictures, as the animals are made of. The graphics chip draws all of it anew in every frame, so it turns as they do.
+const gl=canvas.getContext("webgl2",{antialias:true,depth:true}),P=gl.createProgram();
+for(const [t,q] of [[gl.VERTEX_SHADER,`#version 300 es
+in vec2 a,b;in float k;in vec4 c;uniform vec2 s;out vec2 v;flat out float e;out vec4 w;void main(){v=b;e=k;w=vec4(c.rgb*c.a,c.a);gl_Position=vec4(a.x*s.x-1.,1.-a.y*s.y,0.,1.);}`],[gl.FRAGMENT_SHADER,`#version 300 es
+precision highp float;in vec2 v;flat in float e;in vec4 w;uniform sampler2D t;out vec4 o;void main(){float l=length(v),f=fwidth(l);vec2 g=clamp((1.-abs(v))/fwidth(v)+.5,0.,1.);vec4 p=texture(t,v);o=w*(e>1.5?vec4(g.x*g.y):e>.5?vec4(clamp((1.-l)/f+.5,0.,1.)):p);}`]]){const o=gl.createShader(t);gl.shaderSource(o,q);gl.compileShader(o);gl.attachShader(P,o)}
+gl.linkProgram(P);gl.useProgram(P);
+const MOST=9000,F=new Float32Array(MOST*24),C=new Uint32Array(F.buffer);let N=0,RUNS=[];const QUADS=gl.createBuffer();
+{const ids=new Uint16Array(MOST*6);for(let i=0;i<MOST;i++)ids.set([0,1,2,0,2,3].map(k=>i*4+k),i*6);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ids,gl.STATIC_DRAW);gl.bindBuffer(gl.ARRAY_BUFFER,QUADS);gl.bufferData(gl.ARRAY_BUFFER,F.byteLength,gl.DYNAMIC_DRAW);
+ for(const [n,k,t,m,at0] of [["a",2,gl.FLOAT,false,0],["b",2,gl.FLOAT,false,8],["k",1,gl.FLOAT,false,16],["c",4,gl.UNSIGNED_BYTE,true,20]]){const i=gl.getAttribLocation(P,n);gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,k,t,m,24,at0)}gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true)}
+const picture=(t,...how)=>{t=t||gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,...how);for(const [n,v] of [["WRAP_S","CLAMP_TO_EDGE"],["WRAP_T","CLAMP_TO_EDGE"],["MIN_FILTER","LINEAR"],["MAG_FILTER","LINEAR"]])gl.texParameteri(gl.TEXTURE_2D,gl["TEXTURE_"+n],gl[v]);return t};
+const INKS=new Map(),ink=c=>{let k=INKS.get(c);if(k===undefined){const n=parseInt(c.slice(1,7),16);INKS.set(c,k=((c.length>7?parseInt(c.slice(7),16):255)<<24|(n&255)<<16|n&0xFF00|n>>16)>>>0)}return k};
+// one picture or egg: its middle, two half sides (a, b) and (c, d), and what is shown at the corners
+function put(x,y,a,b,c,d,u0,v0,u1,v1,egg,col){if(N>=MOST)return;let i=N++*24;const w=(X,Y,u,v)=>{F[i]=X;F[i+1]=Y;F[i+2]=u;F[i+3]=v;F[i+4]=egg;C[i+5]=col;i+=6};w(x-a-c,y-b-d,u0,v0);w(x+a-c,y+b-d,u1,v0);w(x+a+c,y+b+d,u1,v1);w(x-a+c,y-b+d,u0,v1)}
+// an egg: place on the screen, half width and height in units, colour
+function egg(x,y,rx,ry,c,rot=0){const k=S*D,a=rx*k,b=ry*k;if(a<=.05||b<=.05)return;const u=(a+1.5)/a,v=(b+1.5)/b,p=rot?Math.cos(rot):1,q=rot?Math.sin(rot):0;put(x*D,(y+bob)*D,p*a*u,q*a*u,-q*b*v,p*b*v,-u,-v,u,v,1,ink(c))}
+// a flat piece with corners: its middle, and the way to two of its sides, all in pixels; and a round-ended line
+function slab(m,a,c,col){const l=Math.hypot(...a)*D,k=Math.hypot(...c)*D;if(l<.3||k<.3)return;const u=(l+1)/l,v=(k+1)/k;put(m[0]*D,(m[1]+bob)*D,a[0]*u*D,a[1]*u*D,c[0]*v*D,c[1]*v*D,-u,-v,u,v,2,ink(col))}
+function bar(p,q,w,col){const a=[(q[0]-p[0])/2,(q[1]-p[1])/2],l=Math.hypot(...a)||1;slab([p[0]+a[0],p[1]+a[1]],a,[-a[1]/l*w/2*S,a[0]/l*w/2*S],col);for(const e of [p,q])egg(e[0],e[1],w/2,w/2,col)}
+// a small picture: big = how much larger, rot = turned, flat = squeezed sideways
+function stamp(g,x,y,big,rot=0,flat=1){const k=big*S*D,p=Math.cos(rot)*k,q=Math.sin(rot)*k,w=g.w/2,h=g.h/2,ox=(w-g.ox)*flat,oy=h-g.oy;put(x*D+p*ox-q*oy,(y+bob)*D+q*ox+p*oy,p*w*flat,q*w*flat,-q*h,p*h,g.u0,g.v0,g.u1,g.v1,0,0xFFFFFFFF)}
+function flush(){gl.viewport(0,0,canvas.width,canvas.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniform2f(gl.getUniformLocation(P,"s"),2/canvas.width,2/canvas.height);gl.bindBuffer(gl.ARRAY_BUFFER,QUADS);gl.bufferSubData(gl.ARRAY_BUFFER,0,F.subarray(0,N*24));
+  let from=0,layer=0;const upTo=to=>{if(to>from){gl.bindTexture(gl.TEXTURE_2D,SHEET);gl.drawElements(gl.TRIANGLES,(to-from)*6,gl.UNSIGNED_SHORT,from*12)}from=to};
+  for(const r of RUNS){upTo(r.at);if(r.tex){gl.bindTexture(gl.TEXTURE_2D,r.tex);gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,r.at*12);from=r.at+1}else cast(r,layer++)}upTo(N);N=0;RUNS=[]}
+
+@THINGS@
+// ---------- how they get on the screen: flat fill in three tones by where the light falls, and the same shape a little larger behind it as the line round it
+const G=gl.createProgram();
+for(const [t,q] of [[gl.VERTEX_SHADER,`#version 300 es
+in vec3 p,n;in float m;uniform mat4 M;uniform vec2 T,s;uniform vec4 V;uniform float how;uniform vec3 pal[${MATS.length*4}];uniform float wide[${MATS.length}];
+out vec3 N;out float d;flat out vec3 a,b,c;
+void main(){int i=int(m+.5);vec3 q=(M*vec4(p,1.)).xyz,k=normalize(mat3(M)*n);float u=q.x*T.x+q.z*T.y;d=q.z*T.x-q.x*T.y;float y=q.y,e=k.z*T.x-k.x*T.y;
+ N=vec3(k.x*T.x+k.z*T.y,k.y*${.927184}-e*${.374607},e*${.927184}+k.y*${.374607});a=pal[i*4+1];b=pal[i*4+2];c=pal[i*4+3];float z=0.,g=0.;
+ if(how>1.5){u+=.30*y;d+=.10*y;y=0.;}else z=d*${.927184}+y*${.374607};
+ if(how==1.){a=b=c=pal[i*4];g=max(wide[i]*V.z,min(1.,wide[i])*1.15);z-=.7;}
+ vec2 f=V.xy+vec2(u,d*${.374607}-y*${.927184})*V.z+vec2(N.x,-N.y)*g;gl_Position=how==1.&&wide[i]==0.?vec4(2.,2.,2.,1.):vec4(f.x*s.x-1.,1.-f.y*s.y,-z/420.,1.);}`],[gl.FRAGMENT_SHADER,`#version 300 es
+precision highp float;in vec3 N;in float d;flat in vec3 a,b,c;uniform float how,half0,side;out vec4 o;
+void main(){if(side*(d-half0)<0.)discard;if(how>1.5){o=vec4(.184,.42,.227,1.)*.235;return;}float k=dot(normalize(N),vec3(-.496,.744,.447)),f=max(fwidth(k),1e-4);
+ vec3 x=mix(a,b,clamp((k-.03)/f+.5,0.,1.));o=vec4(mix(x,c,clamp((k-.80)/f+.5,0.,1.)),1.);}`]]){const o=gl.createShader(t);gl.shaderSource(o,q);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(o));gl.attachShader(G,o)}
+gl.linkProgram(G);const AT={},STORE=gl.createVertexArray();for(const n of ["M","T","s","V","how","pal","wide","half0","side"])AT[n]=gl.getUniformLocation(G,n);
+gl.bindVertexArray(STORE);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(VERTS),gl.STATIC_DRAW);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(IDS),gl.STATIC_DRAW);
+for(const [n,k,at0] of [["p",3,0],["n",3,12],["m",1,24]]){const i=gl.getAttribLocation(G,n);gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,k,gl.FLOAT,false,28,at0)}gl.bindVertexArray(null);gl.useProgram(G);
+gl.uniform3fv(AT.pal,MATS.flatMap(k=>PAL[k].replace("-","").split(" ").flatMap(c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)/255))));gl.uniform1fv(AT.wide,MATS.map(k=>PAL[k][0]==="-"?0:k==="rope"||k==="twine"?1.1:1.6));gl.useProgram(P);
+// later ones always lie over earlier ones: each gets its own slice of the depth
+function cast(r,layer){gl.useProgram(G);gl.bindVertexArray(STORE);gl.enable(gl.DEPTH_TEST);gl.enable(gl.CULL_FACE);const l=Math.min(layer,198);gl.depthRange(1-(l+1)/200,1-l/200);
+  gl.uniform2f(AT.T,Math.cos(turn),Math.sin(turn));gl.uniform2f(AT.s,2/canvas.width,2/canvas.height);gl.uniform4f(AT.V,r.x*D,(r.y+bob)*D,S*D*r.big,0);gl.uniform1f(AT.half0,r.half);gl.uniform1f(AT.side,r.side);
+  for(const how of r.dark?[2]:[0,1]){gl.uniform1f(AT.how,how);gl.cullFace(how===1?gl.FRONT:gl.BACK);for(const [m,M] of r.list){gl.uniformMatrix4fv(AT.M,false,M);gl.drawElements(gl.TRIANGLES,m.count,gl.UNSIGNED_INT,m.from*4)}}
+  gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.bindVertexArray(null);gl.useProgram(P)}
+const parts=o=>{const l=SHAPES[o.k];return Array.isArray(l[0])?l[(o.v||0)%l.length]:l};
+// side: -1 = only what lies behind whoever is inside, 1 = only what is in front, 0 = all. It lands with a little bounce.
+function model(o,t,side=0,dark=false,more=null){const p=at(o.x,0,o.z),j=o.land||0,b=j>0?.13*Math.exp(-(1-j)*4.5)*Math.cos((1-j)*19)*Math.min(1,(1-j)*9+.3):0,w=o.hit?.035*o.hit*Math.sin(t*44):0,base=chain(Shift(0,14*(o.up||0)+(o.y||0),0),RY(o.face||0),RZ(w),Size(1+b*.6,1-b,1+b*.6),more||Size(1));
+  RUNS.push({at:N,x:p[0],y:p[1],big:o.big||1,half:14,side,dark,list:parts(o).filter(q=>side<=0||!q.under).map(q=>[q.m,q.go?mul(base,q.go(o,t)):base])})}
+
+// ---------- the small pictures: bunches of leaves in five flat tones, and a few strokes for the beds. All on one sheet.
+const GREEN=["#3B7F4D","#529A55","#6BB05C","#88C769","#A6DA7D"],SPRITES={};let MADE=[],SHEET=null,pen=null;
+const petal=(x,y,l,w,a,k=pen)=>{const s=Math.sin(a),c=Math.cos(a),P=(f,r)=>[x+s*f+c*r,y-c*f+s*r];k.moveTo(x,y);k.bezierCurveTo(...P(l*.22,w*.70),...P(l*.78,w*.52),...P(l,0));k.bezierCurveTo(...P(l*.78,-w*.52),...P(l*.22,-w*.70),x,y)};
+function sprite(w,h,ox,oy,draw){const k=S*D,c=document.createElement("canvas");c.width=Math.ceil(w*k);c.height=Math.ceil(h*k);pen=c.getContext("2d");pen.setTransform(k,0,0,k,ox*k,oy*k);pen.lineCap=pen.lineJoin="round";draw();const g={c,w:c.width/k,h:c.height/k,ox,oy};MADE.push(g);return g}
+function pictures(){MADE=[];const f=c=>{pen.fillStyle=c;pen.fill()},dot=(x,y,r,c,q=1)=>{pen.beginPath();pen.ellipse(x,y,r,r*q,0,0,TAU);f(c)},stroke=(c,w)=>{pen.strokeStyle=c;pen.lineWidth=w;pen.stroke()};
+  SPRITES.leaf=sprite(14,14,7,12,()=>{pen.beginPath();petal(0,0,10,10,0);f("#FFFFFF")});
+  SPRITES.heart=sprite(30,28,15,14,()=>{const h=()=>{pen.beginPath();pen.moveTo(0,9);pen.bezierCurveTo(-15,-1,-9,-12,0,-5);pen.bezierCurveTo(9,-12,15,-1,0,9);pen.closePath()};h();stroke("#FFFFFF",5);h();f("#F08A9B")});
+  SPRITES.flower=sprite(20,20,10,10,()=>{for(let i=0;i<5;i++){const a=TAU*i/5;pen.beginPath();pen.ellipse(4*Math.sin(a),-4*Math.cos(a),2.9,3.5,a,0,TAU);f("#FFF3F5")}dot(0,0,2,"#E58CA4")});
+  SPRITES.blade=sprite(8,14,4,12,()=>{pen.beginPath();petal(0,0,10,3.6,0);f("#FFFFFF")});
+  // a soft tuft: all blades go with the wind, in greens close to the lawn
+  const blade=(x,l,w,a,b,c)=>{const tx=x+Math.sin(a)*l*.62,ty=-Math.cos(a)*l*.62,ex=tx+Math.sin(a+b)*l*.5,ey=ty-Math.cos(a+b)*l*.5,n=Math.cos(a)*w/2,m=Math.sin(a)*w/2;pen.beginPath();pen.moveTo(x-w*.36,0);pen.quadraticCurveTo(tx-n*1.15,ty-m*1.15,ex,ey);pen.quadraticCurveTo(tx+n*.95,ty+m*.95,x+w*.36,0);pen.closePath();f(c)};
+  SPRITES.tuft=[0,1,2].map(v=>sprite(48,34,22,30,()=>{const r=dice(91*v+7);r();for(const [n,c,k,dx] of [[4,SHADE,1.04,2],[6,DIM,.94,0],[4,SUN,.80,-1]])for(let i=0;i<n;i++){const u=(i+.5+(r()-.5)*.6)/n*2-1;blade(u*9+dx,20*k*(1-.30*u*u)*mix(.86,1.12,r()),3.4,u*.50+.10,.22+.42*r(),c)}}));
+  SPRITES.petal=["#F8CBD4","#FFE8EC"].map(c=>sprite(8,10,4,9,()=>{pen.beginPath();petal(0,0,7,4.4,0);f(c)}));
+  SPRITES.ear=sprite(40,44,20,40,()=>{const ear=(k,c,l)=>{const w=15*k,t=-37;pen.beginPath();pen.moveTo(-w,0);pen.quadraticCurveTo(-w*.62,t+7*(2-k),0,t+(1-k)*24);pen.quadraticCurveTo(w*.62,t+7*(2-k),w,0);pen.closePath();if(l)stroke("#A3625A",3.4);f(c)};ear(1,"#A89B92",true);ear(.58,"#F2A99B")});
+  SPRITES.fold=sprite(26,30,13,15,()=>{pen.beginPath();pen.arc(-6,2,12.8,-1,.35);stroke("#E8AC9E",1.6)});
+  SPRITES.weave=[1,-1].map(e=>sprite(22,18,11,9,()=>{pen.beginPath();pen.moveTo(-7.5,-e*6.3);pen.quadraticCurveTo(0,-1.5,6.3,e*6.3);stroke("#B98549",1.7)}));
+  const c=document.createElement("canvas"),q=c.getContext("2d");let x=1,y=1,row=0;c.width=1024;for(const g of MADE.sort((a,b)=>b.c.height-a.c.height)){if(x+g.c.width+2>c.width){x=1;y+=row+2;row=0}g.x=x;g.y=y;x+=g.c.width+2;row=Math.max(row,g.c.height)}c.height=y+row+2;
+  for(const g of MADE){q.drawImage(g.c,g.x,g.y);g.u0=g.x/c.width;g.v0=g.y/c.height;g.u1=(g.x+g.c.width)/c.width;g.v1=(g.y+g.c.height)/c.height;g.c=null}SHEET=picture(SHEET,gl.RGBA,gl.UNSIGNED_BYTE,c)}
+
+// ---------- the trees, made as the animals are: a few eggs that melt into one shape, in three flat tones. The borders of the tones are soft bumps.
+// eggs = middle and half sizes; marks = small signs on the crown, which show that it turns
+const limb=(pts,w0,w1,n)=>{const [a,b,c]=pts;return Array.from({length:n+1},(_,i)=>{const t=i/n,m=j=>(1-t)*(1-t)*a[j]+2*t*(1-t)*b[j]+t*t*c[j];return [m(0),m(1),m(2),mix(w0,w1,Math.pow(t,.7))]})};
+const crown=(eggs,step,seed)=>{const d=dice(seed);d();return eggs.map(([x,y,z,a,b,c])=>({x,y,z,a,b,c,rim:Array.from({length:Math.round(Math.PI*(a+b+4)/step)},(_,i,n=Math.round(Math.PI*(a+b+4)/step))=>{const q=TAU*(i+d()*.35)/n;return {s:Math.sin(q),c:Math.cos(q),l:mix(.80,1.2,d())}})}))};
+const signs=(eggs,n,seed)=>{const d=dice(seed);d();const out=[];for(let i=0;i<n*8&&out.length<n;i++){const e=eggs[d()*eggs.length|0],h=mix(-.35,.92,d()),t=d()*TAU,q=Math.sqrt(1-h*h),x=q*Math.cos(t),z=q*Math.sin(t),X=e[0]+e[3]*x,Y=e[1]+e[4]*h,Z=e[2]+e[5]*z;if(eggs.some(o=>o!==e&&((X-o[0])/o[3])**2+((Y-o[1])/o[4])**2+((Z-o[2])/o[5])**2<1.05)||out.some(o=>Math.hypot(o.x-X,o.y-Y,o.z-Z)<24))continue;const l=Math.hypot(x/e[3],h/e[4],z/e[5]);out.push({x:X,y:Y,z:Z,nx:x/e[3]/l,ny:h/e[4]/l,nz:z/e[5]/l,r:(d()-.5)*.8,b:mix(.85,1.15,d())})}return out};
+const BIG=[[0,184,0,74,44,68],[-62,146,12,48,33,46],[62,150,-14,52,35,48],[14,134,48,52,30,40],[-14,140,-50,50,31,42],[20,220,4,44,28,42]],SMALL=[[0,116,0,49,29,45],[-41,93,10,34,22,32],[41,96,-8,36,23,33],[8,85,33,36,20,29],[-8,90,-33,34,21,28],[11,139,2,29,18,28]];
+Object.assign(KINDS.oak,{eggs:crown(BIG,16.5,4),marks:[],mid:166,ink:["#2A6147","#3F8854","#62AE5F","#8FCD74"],wood:["#4F342B","#855A3F","#AD7B55"],bump:9,leaf:true,top:186,wide:112,tall:78,sway:.012,
+  sticks:[...[0,1.25,2.5,3.8,5].flatMap((a,i)=>limb([[0,12,0],[13*Math.sin(a),5,13*Math.cos(a)],[(27+4*(i%3))*Math.sin(a),0,(27+4*(i%3))*Math.cos(a)]],10,2.6,10)),...limb([[0,17,0],[-9,66,4],[0,122,0]],16,10,14)]});
+Object.assign(KINDS.cherry,{eggs:crown(SMALL,12,6),marks:signs(SMALL,17,12),mid:103,ink:["#9A5670","#D88FA5","#F0B4C2","#FBD9E0"],wood:["#4A333A","#75545A","#9C7675"],bump:6.4,top:112,wide:76,tall:52,sway:.016,
+  sticks:[...[.4,2.4,4.4].flatMap(a=>limb([[0,8,0],[8*Math.sin(a),3,8*Math.cos(a)],[17*Math.sin(a),0,17*Math.cos(a)]],6,1.8,5)),...limb([[0,10,0],[7,42,2],[0,80,0]],9.4,6,12)]});
+// a white picture in any colour: from x, y in the direction rot (0 = up), wide and long in units
+function shoot(g,x,y,rot,wide,long,col){const k=S*D,a=wide*k,b=long*k,c=Math.cos(rot),q=Math.sin(rot),X=(g.w/2-g.ox)*a,Y=(g.h/2-g.oy)*b,W=g.w/2*a,H=g.h/2*b;put(x*D+c*X-q*Y,(y+bob)*D+q*X+c*Y,c*W,q*W,-q*H,c*H,g.u0,g.v0,g.u1,g.v1,0,col)}
+function tree(o,t){const c=Math.cos(turn),s=Math.sin(turn),[X,Y]=at(o.x,14*o.up,o.z),lean=o.sway*Math.sin(t*.75+o.r),w=o.wood;
+  for(const [m,off,i] of [[1.24,0,0],[1,0,1],[.62,-.30,2]])for(const [x,y,z,r] of o.sticks)egg(X+(x*c+z*s+off*r+lean*y)*S,Y+((z*c-x*s)*SIN-y*COS)*S,r*m,r*m,w[i]);
+  if(o.leaf)for(let i=0;i<5;i++)egg(X+([-5,3,-1,6,-6][i]-4.4)*S,Y-(24+15*i)*COS*S,.85,5,"#6B4632",.06);
+  // how each egg looks from this side, and how much light it gets: the crown as a whole is bright on the upper left
+  const E=o.eggs.map(e=>{const u=e.x*c+e.z*s,d=e.z*c-e.x*s,deep=Math.hypot(e.a*s,e.c*c),k=clamp(.50+(-.46*u+.95*(e.y-o.mid)+.30*d)/o.wide*1.15,0,1);return {e,k,x:X+(u+lean*e.y)*S,y:Y+(d*SIN-e.y*COS)*S,rx:Math.hypot(e.a*c,e.c*s),ry:Math.hypot(e.b*COS,deep*SIN)}});
+  const tone=(col,size,sx,sy,more,rim)=>{for(const q of E){const f=size(q.k);if(f<.12)continue;const rx=q.rx*f,ry=q.ry*f,x=q.x+(1-f)*sx*q.rx*S,y=q.y+(1-f)*sy*q.ry*S;egg(x,y,rx+more,ry+more,col);const j=rim*Math.min(1,.45+f*.6);
+      for(const r of q.e.rim){const px=x+r.s*(rx-3)*S,py=y-r.c*(ry-3)*S;egg(px,py,o.bump*r.l*j+more,o.bump*.9*r.l*j+more,col)}}};
+  tone(o.ink[0],()=>1,0,0,1.8,1);tone(o.ink[1],()=>1,0,0,0,1);tone(o.ink[2],k=>mix(.50,.95,k),-.55,-.85,0,1);tone(o.ink[3],k=>.74*soft(.60,1,k),-.40,-.60,0,.8);
+  for(const m of o.marks){const u=m.nx*c+m.nz*s,d=m.nz*c-m.nx*s,face=d*COS+m.ny*SIN,b=soft(.12,.5,face)*m.b;if(b<.05)continue;const x=X+(m.x*c+m.z*s+lean*m.y)*S,y=Y+((m.z*c-m.x*s)*SIN-m.y*COS)*S;
+    stamp(SPRITES.flower,x,y,b,m.r,mix(.7,1,soft(.2,.8,face)))}}
+
+// ---------- the beds: a floor to lie on, and a thick soft edge that is high behind and low where one walks in
+const BEDS=[{at:63,thick:15,thin:1.6,wrap:2.55,puff:0,high:5,c:"#F1EEFA",shade:"#C9C1E2",edge:"#6A5F92"},{at:66,thick:16,thin:9,wrap:2.42,puff:.07,high:1,c:"#F8CDBF",shade:"#E5A395",edge:"#A3625A"},{at:61,thick:15,thin:8,wrap:2.4,puff:0,high:1,c:"#DDAF72",shade:"#BD8A50",edge:"#7A5432"}];
+const TUBES=BEDS.map(b=>Array.from({length:101},(_,i)=>{const s=i/50-1,r=mix(b.thin,b.thick,Math.pow(Math.max(0,1-Math.pow(Math.abs(s),b.puff||b.thin>5?1.5:2)),.8))*(1+b.puff*Math.abs(Math.cos(s*7*Math.PI/2)));return {i,s,r,y:b.high+r*.86,a:Math.PI+s*b.wrap}}));
+const STARS=(q=>Array.from({length:30},(_,i)=>({a:TAU*(i+q()*.8)/30,r:mix(70,95,q()),big:mix(.9,2.2,q()),p:q()*TAU})))(dice(3));
+const disc=(o,y,r,c,w=0)=>{const p=at(o.x,y+14*o.up,o.z);egg(p[0],p[1],r+w,r*SIN+w,c)},shadow=(o,r)=>{const p=at(o.x,0,o.z);egg(p[0]+3*S,p[1]+2*S,r*(1-.08*o.up),r*SIN*(1-.08*o.up),"#2F6B3A3C")};
+function bedFloor(h,i,t){shadow(h,[106,92,84][i]);const Y=14*h.up,on=(a,r,y)=>at(h.x+r*Math.sin(a),y+Y,h.z+r*Math.cos(a));
+  if(i===0){                                                             // a pool of night with stones round it, and a cushion in the middle
+    disc(h,0,98,"#17142C");disc(h,0,90,"#5B4F86",.65);disc(h,0,90,"#17142C",-.65);disc(h,0,84,"#2F2852",3.5);disc(h,0,84,"#17142C",-3.5);
+    for(const {k} of Array.from({length:26},(_,k)=>({k,d:Math.cos(TAU*k/26+turn)})).sort((a,b)=>a.d-b.d)){const r=8.4+2.2*Math.sin(k*2.7),p=on(TAU*k/26,99,r*.42);egg(p[0],p[1],r*1.17,r*.86,"#3D3654");egg(p[0],p[1],r,r*.72,"#625878");egg(p[0]-r*.11*S,p[1]-r*.08*S,r*.87,r*.63,"#8379A0")}
+    disc(h,3,64,"#2A2347");disc(h,13,63,"#2A2347",.8);disc(h,13,63,"#4A3F75",-.6);disc(h,13,53,"#574A88");disc(h,13,42,"#FFFFFF",1.3);disc(h,13,42,"#574A88",-1.3);
+    for(const s of STARS){const p=on(s.a,s.r,0),r=s.big*(1+.4*Math.sin(t*1.4+s.p));egg(p[0],p[1],r,r,s.big>1.7?"#D9CEF0":"#FFFFFF")}}
+  else if(i===1){disc(h,3,68,"#A3625A",1);disc(h,8,68,"#E9B2A3");disc(h,13,66,"#D9A596",.7);disc(h,13,66,"#F9E2D5",-.7);disc(h,13,56,"#FDF1E8");for(const [a,r,q] of [[Math.PI,6,15],[-1.15,17,6.2],[-.4,24,6.6],[.4,24,6.6],[1.15,17,6.2]]){const p=on(h.face+a,r,13);egg(p[0],p[1],q,q*SIN,"#F4C4B4")}}        // and a paw on it
+  else{disc(h,3,62,"#7A5432",1);disc(h,3,62,"#A87843",-1);disc(h,7,62,"#B9CD9C");disc(h,12,60,"#A9BD8D",.7);disc(h,12,60,"#D5E4BE",-.7);disc(h,12,52,"#E4EED2");
+    for(const k of [-28,-9,10,29]){const w=Math.sqrt(50*50-k*k),c=Math.cos(h.face),s=Math.sin(h.face),q=e=>at(h.x+e*w*c+k*s,12+Y,h.z-e*w*s+k*c),a=q(-1),b=q(1);egg((a[0]+b[0])/2,(a[1]+b[1])/2,Math.hypot(b[0]-a[0],b[1]-a[1])/2/S,1.5,"#C9DBAF",Math.atan2(b[1]-a[1],b[0]-a[0]))}}}
+// the soft edge; front = the part that lies nearer to us than whoever is in the bed
+function bedEdge(h,i,front){const b=BEDS[i],mid=at(h.x,14*h.up,h.z),all=TUBES[i].map(o=>{const a=o.a+h.face+turn,d=b.at*Math.cos(a);return {o,d,r:o.r,x:mid[0]+b.at*Math.sin(a)*S,y:mid[1]+(d*SIN-o.y*COS)*S}}),mine=all.filter(e=>front?e.d>0:e.d<=0),join=front?all.filter(e=>e.d>-16):mine;if(!mine.length)return;
+  if(i===1)for(const k of [37,63]){const e=all[k];if(mine.includes(e))stamp(SPRITES.ear,e.x,e.y-e.r*.55*S,1)}
+  for(const e of mine)egg(e.x,e.y,e.r+1.7,e.r+1.7,b.edge);for(const e of join)egg(e.x,e.y,e.r,e.r,b.shade);for(const e of join)egg(e.x-.10*e.r*S,e.y-.13*e.r*S,e.r*.86,e.r*.86,b.c);
+  for(const e of mine){const n=e.o.i;if(i===0&&[20,34,45,55,66,80].includes(n)){const k=e.r/15,q=n%2;egg(e.x-2*S,e.y-5*k*S,(q?4.4:2.8)*k,(q?3.2:2)*k,"#D3CBEA")}
+    if(i===1&&[7,21,36,50,64,79,93].includes(n))stamp(SPRITES.fold,e.x,e.y,e.r/16);if(i===2&&n%4===0)stamp(SPRITES.weave[n/4%2],e.x,e.y,e.r/15)}}
+// The thread runs after the ball of yarn.
+function thread(o){const c=o.tail,way=(m,j,f)=>{const [q,r,u,v]=[-1,0,1,2].map(e=>c[clamp(j+e,0,c.length-1)][m]);return .5*(2*r+(u-q)*f+(2*q-5*r+4*u-v)*f*f+(3*r-q-3*u+v)*f*f*f)},pts=[];
+  for(let i=0;i<=74;i++){const k=i/74.01*(c.length-1),j=k|0;pts.push(at(way(0,j,k-j),0,way(1,j,k-j)))}for(const [r,ink] of [[2.6,"#B45560"],[1.6,"#F08E84"]])for(const q of pts)egg(q[0],q[1]-1.2*S,r,r*.9,ink)}
+// How each kind is drawn: what stands on the floor (and how much nearer to us than its middle)
+const STANDS={oak:(o,t)=>[[0,()=>tree(o,t)]],cherry:(o,t)=>[[0,()=>tree(o,t)]],yarn:(o,t)=>[[0,()=>{thread(o);model(o,t)}]]};
+for(const k in KINDS)STANDS[k]=STANDS[k]||(KINDS[k].nap?(o,t)=>[[-34,()=>model(o,t,-1)],[34,()=>model(o,t,1)]]:(o,t)=>[[KINDS[k].r?0:-300,()=>model(o,t)]]);
+// The cherry tree loses a petal now and then.
+const FALL=(q=>Array.from({length:9},(_,i)=>({i,s:i*1.7,x:mix(-46,46,q()),z:mix(-30,40,q()),v:mix(13,19,q())})))(dice(8));
+function falling(t){for(const o of ITEMS)if(o.k==="cherry")for(const p of FALL){const y=104-((t+p.s*6)*p.v)%150;if(y<0)continue;const q=at(o.x+p.x+(104-y)*.28+7*Math.sin(t*1.7+p.s),y+14*o.up,o.z+p.z+5*Math.sin(t*1.1+p.s));stamp(SPRITES.petal[p.i%2],q[0],q[1],1,t*1.4+p.s,.5+.5*Math.abs(Math.sin(t*2+p.s)))}}
+
+// The blades at the borders of the pieces, and here and there a tuft. Tufts lie down under paws, and none grows under a thing.
+let TUFTS=[];
+function sow(d){PIECES=[];TUFTS=[];const free=(l,x,z,r)=>Math.hypot(x,z)+r<coast(Math.atan2(x,z))-16&&l.every(o=>Math.hypot(o.x-x,o.z-z)>r+(o.r||0));
+  for(let i=0;i<900&&PIECES.length<6;i++){const a=d()*TAU,q=Math.sqrt(d())*R,x=q*Math.sin(a),z=q*Math.cos(a),n=PIECES.length,r=n<2?mix(88,120,d()):mix(54,78,d());if(free(PIECES,x,z,r*1.12))PIECES.push(Object.assign(piece(x,z,r,d()*TAU,.2,n===2||n===5?DIM:SUN,LAWN),{r}))}
+  for(let i=0;i<400&&TUFTS.length<11;i++){const a=d()*TAU,q=Math.sqrt(d())*R,x=q*Math.sin(a),z=q*Math.cos(a);if(free(TUFTS,x,z,70)||TUFTS.length>5&&free(TUFTS,x,z,42))TUFTS.push({x,z,v:d()*3|0,b:mix(.62,.88,d())})}}
+function grass(t){for(const l of LAWNS){const m=spun(l.x,l.z)[1],c=ink(l.c),o=ink(l.out);for(const [x,z,h] of l.blades){const p=at(x,0,z);shoot(SPRITES.blade,p[0],p[1]+2.5*S,.26+.8*(h-.5)+.05*Math.sin(t*1.3-x*.013-z*.009),1,(5.5+6*h)/10,spun(x,z)[1]<m?c:o)}}
+  for(const f of TUFTS){if(THINGS.some(o=>Math.hypot(f.x-o.x,f.z-o.z)<o.r+(o.high?12:16)))continue;let low=0;for(const p of pets)low=Math.max(low,1-soft(24,52,Math.hypot(f.x-p.X,f.z-p.Z)));const p=at(f.x,0,f.z);stamp(SPRITES.tuft[f.v],p[0],p[1],f.b*(1-.5*low),.04*Math.sin(t*1.3-f.x*.013))}}
+
+// ---------- where everything stands: another island for everybody, from one number; and what somebody has moved stays where it was put
+const LAYOUTS=[[[-1.2,1.2,3.1],[2.12,-2.12]],[[-1.3,1.0,2.6],[-2.45,1.82]],[[1.3,-1.0,-2.6],[2.45,-1.82]]];
+const fits=(o,x,z)=>Math.hypot(x,z)+o.room*.92<coast(Math.atan2(x,z))-10&&THINGS.every(q=>q===o||!q.set||q.out||Math.hypot(x-q.x,z-q.z)>=o.room+q.room+(o===YARN||q===YARN?3:12));
+let HOME={seed:0};const MOST_THINGS=20;
+const store=q=>{try{if(q)localStorage.setItem("dotkin-home",JSON.stringify(q));else return JSON.parse(localStorage.getItem("dotkin-home"))}catch{}return null};
+const save=()=>{HOME={seed:HOME.seed,who:HOMES.map(h=>h.who),beds:HOMES.map(h=>[h.x,h.z].map(Math.round)),yarn:[YARN.x,YARN.z].map(Math.round),items:ITEMS.filter(o=>!o.out).map(o=>[o.k,Math.round(o.x),Math.round(o.z),o.v])};store(HOME)};
+const anywhere=(o,d,far=270)=>{for(let k=0;k<90;k++){const a=d()*TAU,q=Math.sqrt(d())*far;if(fits(o,q*Math.sin(a),q*Math.cos(a))){o.x=q*Math.sin(a);o.z=q*Math.cos(a);return o.set=true}}return false};
+function island(){const d=dice(HOME.seed);d();SHAPE=[mix(.012,.045,d()),d()*TAU,mix(.010,.028,d()),d()*TAU,mix(.006,.014,d()),d()*TAU,d()*TAU];
+  for(let t=0;t<300;t++){const trees=[make("oak"),make("cherry")],b=make("box"),bowl=make("bowl");ITEMS=[...trees,b,bowl];gather();for(const o of THINGS)o.set=false;const [B,T]=LAYOUTS[d()*3|0],a0=mix(-.3,.3,d()),beds=[...HOMES].sort(()=>d()-.5);if(d()<.5)trees.reverse();let ok=true;
+    const one=(o,a,q)=>{o.x=q*Math.sin(a);o.z=q*Math.cos(a);ok=ok&&fits(o,o.x,o.z);o.set=true};
+    beds.forEach((h,i)=>{const a=B[i]+a0+mix(-.14,.14,d());one(h,a,coast(a)-h.room-mix(12,34,d()))});trees.forEach((o,i)=>{const a=T[i]+a0+mix(-.14,.14,d());one(o,a,coast(a)-o.room-mix(24,80,d()))});if(ok&&anywhere(b,d)&&anywhere(YARN,d,230)&&anywhere(bowl,d,230))break}
+  sow(d);if(HOME.items){HOME.beds.forEach(([x,z],i)=>Object.assign(HOMES[i],{x,z}));[YARN.x,YARN.z]=HOME.yarn;ITEMS=HOME.items.filter(i=>KINDS[i[0]]).map(i=>make(...i))}
+  YARN.vx=YARN.vz=0;YARN.tail=[[0,0],[-11,7],[-20,14],[-32,11],[-42,18],[-52,24],[-64,16]].map(([a,b])=>[YARN.x+a,YARN.z+b]);gather();lawns();survey();for(const h of SPOTS)h.face=h.open;kept=NaN}
+// A door looks to the front if it can; then the map of the ground is made again
+function survey(){for(const h of SPOTS){const a=Math.atan2(-h.x,330-h.z);for(const k of [0,.3,-.3,.6,-.6,.9,-.9,1.3,-1.3,1.8,-1.8,2.4,-2.4,3.1]){h.open=a+k;if(stands(...gate(h)))break}}
+  MAP=Array.from({length:WIDTH*WIDTH},(_,i)=>stands(place(i%WIDTH),place(i/WIDTH|0)))}
+
+// ---------- the animals: the same ones as in the app; each follows a pointer that nobody sees
+const env={expf:Math.exp,powf:Math.pow,atan2f:Math.atan2,tanf:Math.tan,atanf:Math.atan,asinf:Math.asin,acosf:Math.acos};
+var wasm;const WIDE=250,HIGH=215,FEET=152;                              // the piece of picture one animal needs, in units
+const pets=[];                                                            // at most three, so that the picture stays quick on every computer
+@PETS@
+const lies=h=>{const y=-.92-turn;return [h.x+18*Math.sin(y),h.z+18*Math.cos(y)]};          // so that it lies in the middle when it looks at us
+const gate=h=>[h.x+Math.sin(h.open)*(h.r+38),h.z+Math.cos(h.open)*(h.r+38)];
+const lying=p=>SPOTS.find(h=>Math.hypot(p.x-h.x,p.z-h.z)<h.r-12);
+// The map of the ground: where can a whole animal stand? Everybody finds the way on it, round everything, and nobody gets stuck.
+const CELL=16,WIDTH=Math.ceil(2*R/CELL)+1,cell=v=>clamp(Math.round((v+R)/CELL),0,WIDTH-1),place=i=>i*CELL-R;
+const stands=(x,z)=>Math.hypot(x,z)<coast(Math.atan2(x,z))-50&&SOLID.every(o=>Math.hypot(x-o.x,z-o.z)>o.r+32)&&SPOTS.every(h=>Math.hypot(x-h.x,z-h.z)>h.r+27);
+let MAP=[];
+function route(p,x0,z0,x1,z1){
+  const others=pets.filter(o=>o!==p&&o.X!==undefined&&!o.way.length&&!lying(o));
+  for(const mind of [others,[]]){
+    const ok=(x,z)=>stands(x,z)&&mind.every(o=>Math.hypot(x-o.X,z-o.Z)>66),free=MAP.map((m,i)=>m&&mind.every(o=>Math.hypot(place(i%WIDTH)-o.X,place(i/WIDTH|0)-o.Z)>66));
+    const near=(x,z)=>{let best=-1,d=1e9;for(let i=0;i<free.length;i++)if(free[i]){const q=Math.hypot(place(i%WIDTH)-x,place(i/WIDTH|0)-z);if(q<d){d=q;best=i}}return best},from=near(x0,z0),to=near(x1,z1);
+    const back=new Int32Array(free.length).fill(-1),list=[to];back[to]=to;                                // from the end to the beginning, so that the way comes out in order
+    for(let k=0;k<list.length&&back[from]<0;k++){const c=list[k],cx=c%WIDTH,cz=c/WIDTH|0;for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]){const x=cx+dx,z=cz+dz,n=z*WIDTH+x;if(x<0||z<0||x>=WIDTH||z>=WIDTH||!free[n]||back[n]>=0)continue;back[n]=c;list.push(n)}}
+    if(back[from]<0)continue;
+    const way=[[x0,z0]];for(let c=from;;c=back[c]){way.push([place(c%WIDTH),place(c/WIDTH|0)]);if(c===to)break}way.push([x1,z1]);
+    const sees=(a,b)=>{const n=Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/8);for(let i=1;i<n;i++)if(!ok(mix(a[0],b[0],i/n),mix(a[1],b[1],i/n)))return false;return true},out=[];           // straight on wherever that is possible
+    for(let i=0;i<way.length-1;){let j=way.length-1;while(j>i+1&&!sees(way[i],way[j]))j--;out.push(way[j]);i=j}
+    return out}
+  return [[x1,z1]]}
+// It goes home, to something on the island that a cat likes, or just somewhere.
+const taken=(p,o)=>pets.some(q=>q!==p&&(q.goal===o||q.then===o||lying(q)===o));
+function stopFeed(p){if(p.food&&p.food.by===p)p.food.by=null;p.food=null;p.eating=0;p.settle=0}
+function stopActs(p){if(p.acts){for(const a of p.acts)if(a.paw===6||a.paw===8)wasm.touch(p.i,a.paw);p.acts=null}p.shake=0}
+function goes(p,home){const from=lying(p);p.toHome=home;p.goal=home?p.home:null;p.then=null;stopActs(p);p.way=[];p.since=0;let at=[p.x,p.z];if(from){at=gate(from);p.way.push(at)}
+  const enter=o=>{p.goal=o;p.way.push(...route(p,...at,...gate(o)),lies(o))};if(home)return enter(p.home);
+  const nice=ITEMS.filter(o=>!o.out&&o!==from&&(o.nap||o.likes)&&!taken(p,o));
+  if(nice.length&&Math.random()<.62){const o=nice[Math.random()*nice.length|0];if(o.nap&&stands(...gate(o)))return enter(o);
+    if(!o.nap)for(const k of [0,.5,-.5,1,-1,1.6,-1.6,2.3,-2.3,3.1]){const y=-.92-turn+k,far=o.r+(o.likes==="scratch"?25:38),x=o.x-Math.sin(y)*far,z=o.z-Math.cos(y)*far;if(!stands(x,z)&&!(o.likes==="scratch"&&stands(x-Math.sin(y)*9,z-Math.cos(y)*9)))continue;p.way.push(...route(p,...at,x-Math.sin(y)*12,z-Math.cos(y)*12),[x,z]);p.then=o;return}}
+  for(let k=0;k<60;k++){const a=Math.random()*TAU,r=Math.sqrt(Math.random())*(R-75),x=r*Math.sin(a),z=r*Math.cos(a);if(Math.hypot(x-p.x,z-p.z)>130&&stands(x,z)&&SPOTS.every(h=>Math.hypot(x-gate(h)[0],z-gate(h)[1])>86)&&SOLID.every(o=>Math.hypot(x-o.x,z-o.z)>o.r+50)&&pets.every(o=>o===p||[[o.X??o.x,o.Z??o.z],...o.way.slice(-1)].every(q=>Math.hypot(x-q[0],z-q[1])>92))){p.way.push(...route(p,...at,x,z));break}}}
+function enters(p){stopFeed(p);stopActs(p);p.v=0;p.y=0;p.way=[];p.goal=p.then=p.play=null;p.hunt=null;p.stroke=p.loved=p.lean=p.beat=p.mouth=p.look=p.tired=p.rush=0;p.hungry=mix(20,60,Math.random());p.low=1;p.X=undefined;if(!p.rested)for(let k=0;k<200;k++){const a=Math.random()*TAU,r=Math.random()*250;p.x=r*Math.sin(a);p.z=r*Math.cos(a);if(stands(p.x,p.z)&&SOLID.every(o=>Math.hypot(p.x-o.x,p.z-o.z)>o.r+56))break}if(p.rested){[p.x,p.z]=lies(p.home);p.left=mix(35,60,Math.random());p.toHome=true}
+  wasm.arrive(p.i,p.kind,p.x,p.z,p.rested,Math.random()*65535|0);puts(p.i,p.k);p.drawn=-1e9;where(p);if(!p.rested)goes(p,true)}
+const ready=()=>pets.forEach(enters);
+const where=p=>{p.X=wasm.tell(p.i,0);p.Z=wasm.tell(p.i,1);p.yaw=wasm.tell(p.i,3)};
+// What nobody can walk through. A bed is solid from outside; inside it only its edge would be, and there one goes through the gate.
+const body=p=>[[p.X+22*Math.sin(p.yaw),p.Z+22*Math.cos(p.yaw)],[p.X-22*Math.sin(p.yaw),p.Z-22*Math.cos(p.yaw)]];
+const things=p=>{const mine=lying(p),next=p.way.length===1?p.goal:null;return [...SOLID,...SPOTS.filter(h=>h!==mine&&h!==next&&!(mine&&p.way.length)).map(h=>({x:h.x,z:h.z,r:h.r-4})),...pets.filter(o=>o!==p).flatMap(o=>body(o).map(([x,z])=>({x,z,r:19,pet:o})))]};
+function wander(p,dt){
+  if(!p.way.length){if((p.left-=dt)>0)return;goes(p,p.toHome?Math.random()<p.likesHome-.35:Math.random()<p.likesHome+.25)}
+  if(!p.way.length){p.left=5;return}
+  const [tx,tz]=p.way[0],last=p.way.length===1;let dx=tx-p.x,dz=tz-p.z;const far=Math.hypot(dx,dz);p.since+=dt;
+  if(far<(last?2:12)||p.since>40){p.way.shift();if(p.since>40)p.way=[];if(!p.way.length){p.v=0;p.left=p.stay(!!lying(p));if(p.then)arrives(p,p.then)}return}
+  dx/=far;dz/=far;const list=things(p);
+  for(const o of list){if(!o.pet||!o.pet.way.length)continue;const ox=p.x-o.x,oz=p.z-o.z,d=Math.hypot(ox,oz)||1,need=o.r+46;if(d>need||d-o.r>far+26)continue;                    // round it, on the shorter side
+    const push=1-soft(o.r+10,need,d),way=ox*dz-oz*dx>0?1:-1,ahead=soft(-.5,.4,-(ox*dx+oz*dz)/d);dx+=(ox/d*1.0+oz/d*way*1.3*ahead)*push;dz+=(oz/d*1.0-ox/d*way*1.3*ahead)*push}
+  const n=Math.hypot(dx,dz)||1;p.v+=((p.rush||(p.play?p.fast:p.pace))*(last?clamp(far/22,.55,1):1)-p.v)*(1-Math.exp(-dt/.25));p.wx=mix(p.wx??dx/n,dx/n,1-Math.exp(-dt/.16));p.wz=mix(p.wz??dz/n,dz/n,1-Math.exp(-dt/.16));
+  p.x+=p.wx*p.v*dt;p.z+=p.wz*p.v*dt;
+  for(const [bx,bz] of [...body(p),[p.x,p.z]])for(const o of list){const ox=bx-o.x,oz=bz-o.z,d=Math.hypot(ox,oz)||1,deep=o.r+19-d;if(deep>0){const k=Math.min(deep,70*dt)/d;p.x+=ox*k;p.z+=oz*k}}         // nobody goes into anything
+  const r=Math.hypot(p.x,p.z),most=coast(Math.atan2(p.x,p.z))-46;if(r>most){p.x*=most/r;p.z*=most/r}}
+// Does somebody lie where this one stands, or is the way blocked? Then it goes somewhere else.
+function minds(p,dt){const [q]=p.way,close=pets.some(o=>o!==p&&body(o).some(([a,b])=>body(p).some(([c,d])=>Math.hypot(a-c,b-d)<(p.way.length?37:32))));
+  if(!close){p.close=0;return}p.close=(p.close??0)+dt;if(p.close<(q?1.6:.4)||pets.some(o=>o!==p&&o.i<p.i&&o.close>0&&o.way.length))return;p.close=0;goes(p,!q&&p.toHome&&!!lying(p))}
+// At the post it scratches, at the pond it sits down and watches the fish.
+function arrives(p,o){p.then=null;p.rush=0;if(o.k==="call"){if(o.show)perform(p,o.show);else{hearts3(p,1);p.left=mix(12,20,Math.random())}return}if(o.likes==="scratch"){p.acts=Array.from({length:p.k.scratches},(_,i)=>({in:i?mix(.24,.34,Math.random()):.25,paw:p.k.heavy&&i%3===2?2:i%2,o}));p.left=mix(8,16,Math.random())}else p.left=mix(28,55,Math.random())}
+// ---- the ball of yarn. Somebody hits or throws it: whoever feels like it runs after it and hits it again.
+function kick(a,v){YARN.vx=Math.sin(a)*v;YARN.vz=Math.cos(a)*v;for(const p of pets)if(!p.play&&!(p.loved>.1)&&!p.food&&!p.hunt&&Math.random()<p.keen){p.play={hits:count(p.k.hits),wait:mix(.25,.8,Math.random())+p.k.slow,t:0,look:0};stopActs(p);p.then=p.goal=null}}
+function rolls(dt){const o=YARN,v=Math.hypot(o.vx,o.vz);if(held!==o&&v>0){o.x+=o.vx*dt;o.z+=o.vz*dt;const k=v<7?0:Math.exp(-dt*1.05);o.vx*=k;o.vz*=k;o.roll+=(o.vx*Math.cos(turn)+o.vz*Math.sin(turn))*dt/17;o.rolled=chain(RX(o.vz*dt/19),RZ(-o.vx*dt/19),o.rolled||RY(.4));
+    const off=(nx,nz,deep)=>{o.x+=nx*deep;o.z+=nz*deep;const h=o.vx*nx+o.vz*nz;if(h<0){o.vx-=1.7*h*nx;o.vz-=1.7*h*nz}};
+    for(const q of [...SOLID,...SPOTS]){const dx=o.x-q.x,dz=o.z-q.z,d=Math.hypot(dx,dz)||1,need=(q.nap?q.r-6:q.r)+15;if(d<need)off(dx/d,dz/d,need-d)}const d=Math.hypot(o.x,o.z)||1,most=coast(Math.atan2(o.x,o.z))-30;if(d>most)off(-o.x/d,-o.z/d,d-most);if(!o.vx&&!o.vz)save()}
+  if(held!==o)for(const p of pets)if(!p.play&&p.way.length&&p.X!==undefined)for(const [x,z] of body(p)){const dx=o.x-x,dz=o.z-z,d=Math.hypot(dx,dz)||1;if(d<34){o.x+=dx/d*(34-d);o.z+=dz/d*(34-d);const w=Math.max(Math.hypot(o.vx,o.vz),p.v*1.25);o.vx=dx/d*w;o.vz=dz/d*w}}
+  let a=[o.x,o.z];o.tail[0]=a;for(let i=1;i<o.tail.length;i++){const b=o.tail[i],d=Math.hypot(b[0]-a[0],b[1]-a[1]);if(d>12.5)o.tail[i]=[a[0]+(b[0]-a[0])/d*12.5,a[1]+(b[1]-a[1])/d*12.5];a=o.tail[i]}}
+function plays(p,dt){const g=p.play,dx=YARN.x-p.x,dz=YARN.z-p.z,far=Math.hypot(dx,dz)||1,v=Math.hypot(YARN.vx,YARN.vz);g.t+=dt;const enough=()=>{p.play=null;p.way=[];p.toHome=false;p.goal=null;p.v=0;p.left=mix(7,16,Math.random())};
+  if(g.t>16)return enough();if((g.wait-=dt)>0)return;if(held===YARN){p.way=[];return}
+  if(g.swing){g.swing=false;let a=p.yaw+mix(-.6,.6,Math.random());const x=YARN.x+150*Math.sin(a),z=YARN.z+150*Math.cos(a);if(Math.hypot(x,z)>coast(Math.atan2(x,z))-40)a=Math.atan2(-YARN.x,-YARN.z)+mix(-.7,.7,Math.random());YARN.vx=Math.sin(a)*between(p.k.kick);YARN.vz=Math.cos(a)*between(p.k.kick);g.wait=.45;if(--g.hits<=0)enough();return}
+  if(far<30&&v<60){p.way=[];p.v=0;wasm.touch(p.i,p.k.heavy?2:Math.random()*2|0);g.swing=true;g.wait=.17;return}
+  if((g.look-=dt)<=0){g.look=.3;const from=lying(p),near=clamp((far-20)/far,0,1),to=[p.x+dx*near,p.z+dz*near];p.goal=null;p.since=0;p.way=from?[gate(from),...route(p,...gate(from),...to)]:far<90?[to]:route(p,p.x,p.z,...to)}}
+// ---- a hand strokes it: it stands still, shuts its eyes and leans its head into the hand
+const HEARTS=[];function loves(p,dt){p.stroke*=Math.exp(-dt*1.5);const on=p.stroke>24;p.loved=clamp(p.loved+(on?dt/.35:-dt/.7),0,1);p.lean+=((p.side||0)-p.lean)*(1-Math.exp(-dt/.18));wasm.stroke(p.i,soft(0,1,p.loved),p.lean);
+  if(p.loved>.7&&(p.beat-=dt)<0){p.beat=mix(.35,.6,Math.random());HEARTS.push({x:p.X,z:p.Z,y:p.y+mix(62,78,Math.random()),s:mix(-20,20,Math.random()),b:mix(.7,1.05,Math.random()),t:0})}return p.loved>.02}
+function hearts(dt){for(let i=HEARTS.length;i--;){const h=HEARTS[i];if((h.t+=dt/1.5)>=1){HEARTS.splice(i,1);continue}if(h.t<0)continue;const q=at(h.x,h.y+44*h.t,h.z);stamp(SPRITES.heart,q[0]+(h.s+6*Math.sin(h.t*7+h.s))*S,q[1],h.b*soft(0,.18,h.t)*(1-soft(.72,1,h.t)),.16*Math.sin(h.t*6+h.s))}}
+function live(p,dt){const calm=loves(p,dt);p.mouth+=((p.eating>0?1:0)-p.mouth)*(1-Math.exp(-dt/.11));wasm.eat(p.i,p.mouth>.01?p.mouth:0,p.low);const busy=!calm&&(feeds(p,dt)||hunts(p,dt));if(!calm&&!busy){if(p.play)plays(p,dt);if(p.acts){const a=p.acts[0];if((a.in-=dt)<0){wasm.touch(p.i,a.paw);a.o.hit=1;p.acts.shift();if(!p.acts.length)p.acts=null}}
+    if(!p.play||p.way.length)wander(p,dt)}if(p.shake>0)p.shake-=dt;wasm.lead(p.i,dt,p.x+(p.shake>.3?58*Math.sin((p.shake-.3)*22):0),p.z);where(p);if(!calm&&!busy&&!p.play&&!p.acts)minds(p,dt);
+  let y=0;for(const h of SPOTS)y=Math.max(y,(h.high+14*h.up)*(1-soft(48,h.bed===0?66:h.bed===undefined?h.r-4:74,Math.hypot(p.X-h.x,p.Z-h.z))));p.y+=(y-p.y)*(1-Math.exp(-dt/.05))}
+// A new picture of one animal at a time, of the one that has waited longest: drawing them is the expensive part. All of them still move with every frame.
+const due=(p,now)=>now-p.drawn-(wasm.tell(p.i,2)&&!p.coarse&&turn===p.turned&&!p.loved&&!(p.mouth>.01)?32:15);
+// So a slow computer keeps the island smooth: pet pictures may take only a part of the time (SHARE), so they come less often there,
+// and while the island turns they are drawn coarser. A fast one never gets near either limit, and looks as before.
+const SHARE=.4,SLOW=12;let purse=0,costs=0;                                  // milliseconds saved up for pictures, and what one takes
+function paint(p,now){const t0=performance.now(),turning=turn!==p.turned&&p.tex,fine=turning&&costs>SLOW?.6:1,k=S*D,w=Math.ceil(WIDE*k),h=Math.ceil(HIGH*k),sw=Math.ceil(w*fine),sh=Math.ceil(h*fine),from=wasm.picture(p.i,sw,sh,sw/2,FEET*k*fine,k*fine,turn);p.tex=picture(p.tex,sw,sh,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(wasm.memory.buffer,from,sw*sh*4));p.w=w;p.h=h;p.drawn=now;p.turned=turn;p.coarse=fine<1;
+  const took=performance.now()-t0;purse-=took;costs=mix(costs||took/(fine*fine),took/(fine*fine),.2)}
+function pet(p){if(!p.tex)return;const q=at(p.X,p.y,p.Z),w=p.w/2,h=p.h/2;RUNS.push({tex:p.tex,at:N});put(q[0]*D,(q[1]+bob)*D+h-FEET*S*D,w,0,0,h,0,0,1,1,0,0xFFFFFFFF)}
+
+@TOYS@
+// ---------- the picture
+let kept=NaN;
+function show(now,dt){const t=now/1000;bob=3.2*Math.sin(t*.55)*S;if(kept!==turn){ground();kept=turn}floor.style.transform=`translateY(${bob}px)`;
+  grass(t);const d=o=>spun(o.x,o.z)[1],low=[...THINGS].sort((a,b)=>a.up-b.up),list=[];for(const o of low){if(o.eggs){if(o.up&&!o.out)shadow(o,o.dark)}else if(o.k&&!o.out)model(o,t,0,true);if(o.high&&!o.k)bedFloor(o,o.bed,t);
+    if(STANDS[o.k])for(const [more,draw] of STANDS[o.k](o,t))list.push({d:d(o)+more,draw})}
+  for(const h of HOMES)list.push({d:d(h)-52,draw:()=>bedEdge(h,h.bed,false)},{d:d(h)+44,draw:()=>bedEdge(h,h.bed,true)});
+  for(const p of pets)list.push({d:spun(p.X,p.Z)[1],draw:()=>pet(p)});toys(t,list);list.sort((a,b)=>a.d-b.d).forEach(o=>o.draw());falling(t);hearts(dt);flush();
+  const e=HOMES.find(h=>!h.who);plus.hidden=!e;if(e){const q=at(e.x,74+14*e.up,e.z);plus.style.transform=`translate(${q[0]}px,${q[1]+bob}px) scale(${S})`}}
+function size(){D=Math.min(2,devicePixelRatio||1);const W=innerWidth,H=innerHeight;for(const c of [canvas,floor]){c.width=Math.round(W*D);c.height=Math.round(H*D)}S=Math.max(.35,Math.min((W-170)/(2*R+44),H/640));cx=W/2+SHIFT;cy=H/2+36*S;kept=NaN;pictures();resized()}
+let last=0,shown=0;function tick(now){if((!document.hasFocus()||window.FILM)&&shown){last=now;return requestAnimationFrame(tick)}      // behind another window: nothing at all
+  const dt=clamp((now-last)/1000,.001,.05);purse=Math.min(purse+(now-last)*(costs>SLOW*4&&(spin||held)?SHARE/4:SHARE),Math.max(20,costs));last=now;if(!held&&Math.abs(spin)>1e-4){turn+=spin*dt;spin*=Math.exp(-dt*3.2);if(Math.abs(spin)<.01)spin=0}
+  const shifts=uiTick(now,dt);let moves=shifts||!!held||kept!==turn||HEARTS.length>0||!!YARN.vx||lively();for(const o of THINGS){const u=o===held?1:0;if(o.hit)o.hit=Math.max(0,o.hit-dt*2.4);if(Math.abs(o.up-u)>.002){o.up+=(u-o.up)*(1-Math.exp(-dt/.06));moves=true}else o.up=u;if(o.land)o.land=Math.max(0,o.land-dt/1.2),moves=true;if(o.high){const k=Math.atan2(Math.sin(o.open-o.face),Math.cos(o.open-o.face));if(Math.abs(k)>.002){o.face+=k*(1-Math.exp(-dt/.09));moves=true}}}
+  rolls(dt);throws(dt);for(const p of pets)live(p,dt);
+  const next=pets.reduce((a,b)=>due(b,now)>due(a,now)?b:a);if(due(next,now)>=0&&purse>=0)paint(next,now);
+  if(moves||now-shown>30||pets.some(p=>!wasm.tell(p.i,2))){show(now,Math.min(.05,(now-shown)/1000));shown=now}requestAnimationFrame(tick)}
+addEventListener("resize",size);
+
+// ---------- the hand: on the grass it turns the island, a thing it moves, a pet it strokes
+let held=null,from=0,when=0,grip=[0,0],down=[0,0,0],fling=[0,0];                                                          // held = the thing, a pet, or true for the island
+const onFloor=(x,y)=>{const u=(x-cx)/S,d=(y-bob-cy)/S/SIN,c=Math.cos(turn),s=Math.sin(turn);return [u*c-d*s,d*c+u*s]},near1=(o,x,y,h=0)=>{const p=at(o.X??o.x,h,o.Z??o.z);return [(x-p[0])/S,(p[1]+bob-y)/S]};
+// Whoever is nearer to us gets the hand: a pet, or a thing that stands in front of it
+const petAt=(x,y)=>{const p=anyPet(x,y),o=p&&thingAt(x,y);return o&&!SPOTS.includes(o)&&o.r&&spun(o.x,o.z)[1]>spun(p.X,p.Z)[1]?undefined:p};
+const anyPet=(x,y)=>[...pets].sort((a,b)=>spun(b.X,b.Z)[1]-spun(a.X,a.Z)[1]).find(p=>{const [u,v]=near1(p,x,y,p.y);return Math.hypot(u/43,(v-34)/44)<1});
+const REACH={yarn:[24,-6,42],pond:[62,-26,34],pot:[25,-8,70],shroom:[34,-12,66],paws:[34,-12,18],box:[60,-24,66],tent:[58,-22,150],fire:[36,-12,42],lamp:[36,-8,88],lantern:[24,-6,92],bowl:[27,-10,30],post:[38,-14,124],cactus:[36,-12,108]};       // half its width, and from where to where up
+const thingAt=(x,y)=>[...THINGS].sort((a,b)=>spun(b.x,b.z)[1]-spun(a.x,a.z)[1]).find(o=>{const [u,v]=near1(o,x,y);return o.eggs?Math.hypot(u/o.wide,(v-o.top*COS)/o.tall)<1||Math.abs(u)<20&&v>-8&&v<o.top:o.k?Math.abs(u)<REACH[o.k][0]&&v>REACH[o.k][1]&&v<REACH[o.k][2]:Math.hypot(u,(v-10)/.52)<o.r*.92});
+function carry(o,x,z){const far=Math.hypot(x,z)-coast(Math.atan2(x,z));if(ITEMS.includes(o)&&far>(o.out?-10:26)){o.x=x;o.z=z;if(!o.out){o.out=true;return true}return false}
+  for(let k=0;k<12;k++){const r=Math.hypot(x,z),most=coast(Math.atan2(x,z))-10.5-o.room*.92;if(r>most){x*=most/r;z*=most/r}for(const q of THINGS){if(q===o||q.out)continue;const dx=x-q.x,dz=z-q.z,d=Math.hypot(dx,dz)||1,need=o.room+q.room+12.5;if(d<need){x+=dx/d*(need-d);z+=dz/d*(need-d)}}}
+  if(fits(o,x,z)){o.x=x;o.z=z;if(o.out){o.out=false;return true}}return false}
+const strokes=(p,e)=>{const [u]=near1(p,e.clientX,e.clientY);p.stroke=Math.min(70,p.stroke+Math.hypot(e.movementX||0,e.movementY||0)/S);p.side=clamp(u/34,-1,1)};
+const after=o=>{gather();if(o.eggs)lawns();survey();for(const p of pets)if(p.goal&&!SPOTS.includes(p.goal)||p.then&&!ITEMS.includes(p.then)||p.way.length&&!p.play||!lying(p)&&!stands(p.x,p.z)&&!p.play)goes(p,p.way.length?p.toHome:false)};
+function grab(o,e){held=o;canvas.setPointerCapture(e.pointerId);canvas.classList.add("held");down=[e.clientX,e.clientY,e.timeStamp];fling=[0,0];const q=onFloor(e.clientX,e.clientY);grip=o===true?[0,0]:[o.x-q[0],o.z-q[1],q[0],q[1]];if(o!==true&&SPOTS.includes(o))for(const p of pets)if(lying(p)===o)goes(p,false)}
+canvas.onpointerdown=e=>{spin=0;if(hand){hand.fresh=false;aim(e);if(e.button)away();else if(hand.k==="treat"){if(hand.on&&hand.bites>0){drop();Object.assign(hand,{bites:0,again:0,by:null})}}else{hand.vy+=300;hand.vx+=mix(-160,160,Math.random())}return}from=e.clientX;when=e.timeStamp;const p=petAt(e.clientX,e.clientY);if(p){held=p;canvas.setPointerCapture(e.pointerId);return}grab(thingAt(e.clientX,e.clientY)||true,e)};
+canvas.onpointermove=e=>{if(hand){aim(e);return}const p=petAt(e.clientX,e.clientY);if(p&&(!held||held===p))strokes(p,e);if(!held){canvas.classList.toggle("pet",!!p||thingAt(e.clientX,e.clientY)===YARN);canvas.classList.toggle("thing",!p&&!!thingAt(e.clientX,e.clientY));return}if(pets.includes(held))return;
+  if(held===true){const by=(e.clientX-from)/(R*S),dt=Math.max(8,e.timeStamp-when)/1000;turn+=by;spin=mix(spin,clamp(by/dt,-6,6),.4);from=e.clientX;when=e.timeStamp;return}
+  drags(held,e);const q=onFloor(e.clientX,e.clientY),dt=Math.max(4,e.timeStamp-when)/1000;when=e.timeStamp;fling=[mix(fling[0],(q[0]-grip[2])/dt,.4),mix(fling[1],(q[1]-grip[3])/dt,.4)];grip[2]=q[0];grip[3]=q[1];
+  if(carry(held,q[0]+grip[0],q[1]+grip[1]))gather();if(SPOTS.includes(held))survey();if(held.eggs)lawns()};
+canvas.onpointerup=canvas.onpointercancel=e=>{if(hand){if(hand.held&&!hand.fresh)return;if(hand.held){hand.held=false;if(e.target&&Math.hypot(e.clientX-down[0],e.clientY-down[1])>12){if(hand.k==="treat"&&hand.on)drop();away()}else hand.fresh=false}return}const o=held;held=null;canvas.classList.remove("held");if(o&&ITEMS.includes(o)&&overCat(e)){o.out=true;gulp()}drags(null,e);if(o===true){if(e.timeStamp-when>80)spin=0;return}if(!o||pets.includes(o))return;
+  if(o===YARN){const [u]=near1(o,e.clientX,e.clientY),v=Math.hypot(...fling);if(Math.hypot(e.clientX-down[0],e.clientY-down[1])<6)kick(-turn+(u>0?-1:1)*mix(1.2,1.9,Math.random()),mix(190,260,Math.random()));else if(e.timeStamp-when<90&&v>60)kick(Math.atan2(fling[0],fling[1]),Math.min(420,v))}
+  const tap=Math.hypot(e.clientX-down[0],e.clientY-down[1])<6;if(o.out)ITEMS=ITEMS.filter(i=>i!==o);else if(tap&&!o.newly){if(o.k==="bowl")o.pour=.8;if(!o.high)o.hit=1}else o.land=1;o.newly=false;after(o);save()};
+canvas.oncontextmenu=e=>e.preventDefault();addEventListener("keydown",e=>{if(e.key==="Escape"&&hand)away()});
+canvas.onkeydown=e=>{if(e.key==="ArrowLeft")spin=-1.6;if(e.key==="ArrowRight")spin=1.6};
+for(const [y,k,s,b] of [[13,1,150,-30],[8,.75,210,-150],[78,.85,190,-100],[84,1.15,170,-15]])document.body.insertAdjacentHTML("afterbegin",`<svg class="cloud" style="top:${y}%;animation-duration:${s}s;animation-delay:${b}s" width="${300*k}" height="${130*k}" viewBox="0 0 300 130">${[8,0].map(d=>`<g transform="translate(0 ${d})">${[[34,92,24],[74,78,34],[136,56,52],[196,72,42],[248,90,28],[150,92,38],[100,94,28]].map(([x,q,r])=>`<circle cx="${x}" cy="${q}" r="${r}"/>`).join("")}</g>`).join("")}</svg>`);
+const raw=atob("@WASM@"),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+@UI@
+WebAssembly.instantiate(bytes,{env}).then(m=>{wasm=m.instance.exports;wasm.__wasm_call_ctors();HOME=store()||{seed:Math.random()*2**31|0};if(!HOME.beds)HOME={seed:HOME.seed,who:HOME.who};meet();people();dress();size();island();save();ready();requestAnimationFrame(n=>{last=n;tick(n)})});
+</script></body></html>

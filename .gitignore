@@ -1,0 +1,19 @@
+build/
+dist/
+*.obj
+*.res
+*.pdb
+*.ilk
+*.log
+*.bmp
+*.cer
+*.pfx
+.vs/
+
+# Internal authoring docs and skills (kept local for now)
+skills/
+HANDOFF.md
+RULES.md
+CLAUDE.md
+AGENTS.md
+GEMINI.md
