@@ -1,0 +1,1294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dotkin - A tiny 3D pet that is your Windows cursor</title>
+  <meta name="description" content="Dotkin puts a real-time 3D pet right beside your Windows mouse cursor. Seven companions, an interactive floating island, zero telemetry, and free to download.">
+  <meta property="og:title" content="Dotkin - A tiny 3D pet that is your Windows cursor">
+  <meta property="og:description" content="My cursor was lonely, so I got it a cat. Then something ate it. Free for Windows 10 and 11.">
+  <meta property="og:image" content="https://abinanthan-cg.github.io/dotkin/assets/island-preview.png">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="./favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="./assets/cast-void-eater.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --sky: #BFDCDD;
+      --sky-deep: #8DB6BA;
+      --cloud: #E4F1F0;
+      --cream: #FDF9F1;
+      --cream-soft: #F3E9DC;
+      --cream-line: #DDD0BF;
+      --ink: #0B0910;
+      --ink-soft: #221F30;
+      --ink-muted: #423D4E;
+      --light: #F6F6F3;
+      --light-muted: #C6C2D6;
+      --gold: #F8CB62;
+      --gold-deep: #E5A924;
+      --white: #FFFFFF;
+      --surface: #F2F6F6;
+      --grass: #5F9A45;
+      --font-display: "Fredoka", "Segoe UI Rounded", "Segoe UI", system-ui, sans-serif;
+      --font-body: "Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      --text-heading: clamp(2rem, 3.6vw, 2.75rem);
+      --text-body: 1.0625rem;
+      --text-sm: 0.9375rem;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--sky);
+      color: var(--ink);
+      font-family: var(--font-body);
+      font-size: 16px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      overflow-x: hidden;
+      font-size: var(--text-body);
+      line-height: 1.6;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+    }
+
+    a {
+      color: inherit;
+    }
+
+    :focus-visible {
+      outline: 3px solid var(--gold-deep);
+      outline-offset: 3px;
+    }
+
+    .wrap {
+      width: min(1120px, calc(100% - 48px));
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .site-header {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 40;
+      padding: 18px 0;
+      background: transparent;
+      border-bottom: 1px solid transparent;
+      transition: background-color 180ms var(--ease), border-color 180ms var(--ease), padding 180ms var(--ease);
+    }
+
+    .site-header.scrolled {
+      padding: 12px 0;
+      background: rgba(191, 220, 221, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom-color: rgba(11, 9, 16, 0.1);
+    }
+
+    .nav-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      font-family: var(--font-display);
+      font-size: 1.75rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1;
+      color: var(--ink);
+    }
+
+    .brand-dot {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--white);
+      border: 4px solid var(--ink);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 0 3px var(--white);
+      flex: none;
+    }
+
+    .brand-dot::after {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ink);
+    }
+
+    .brand-kin {
+      color: #A96B08;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+    }
+
+    .nav-links a {
+      text-decoration: none;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      transition: color 160ms var(--ease);
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+    }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      background: var(--sky);
+      padding: 96px 0 64px;
+      text-align: center;
+      overflow: hidden;
+    }
+
+    .clouds {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .cloud {
+      position: absolute;
+      fill: var(--cloud);
+      opacity: 0.9;
+      animation: drift linear infinite;
+    }
+
+    .cloud.c1 { top: 88px; left: -280px; width: 280px; animation-duration: 95s; animation-delay: -18s; }
+    .cloud.c2 { top: 210px; left: -240px; width: 220px; animation-duration: 120s; animation-delay: -72s; }
+    .cloud.c3 { top: 430px; left: -320px; width: 310px; animation-duration: 110s; animation-delay: -40s; }
+
+    @keyframes drift {
+      from { transform: translateX(0); }
+      to { transform: translateX(calc(100vw + 420px)); }
+    }
+
+    .hero-inner {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .hero h1 {
+      margin: 0;
+      max-width: 14ch;
+      font-family: var(--font-display);
+      font-size: clamp(2.85rem, 6.2vw, 5.2rem);
+      font-weight: 700;
+      line-height: 0.97;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+    }
+
+    .hero-copy {
+      margin: 18px auto 24px;
+      max-width: 50ch;
+      text-wrap: balance;
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+
+    .cta-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 16px 32px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: var(--white);
+      text-decoration: none;
+      font-family: var(--font-display);
+      font-size: var(--text-body);
+      font-weight: 600;
+      letter-spacing: 0.005em;
+      border: 4px solid var(--white);
+      box-shadow: 0 6px 0 var(--sky-deep);
+      cursor: pointer;
+      transition: transform 160ms var(--ease), box-shadow 160ms var(--ease), background-color 160ms var(--ease);
+    }
+
+    .cta-btn:hover {
+      transform: translateY(-2px);
+      background: var(--ink-soft);
+      box-shadow: 0 8px 0 var(--sky-deep);
+    }
+
+    .cta-btn:active {
+      transform: translateY(2px);
+      box-shadow: 0 3px 0 var(--sky-deep);
+    }
+
+    .cta-btn svg {
+      width: 20px;
+      height: 20px;
+      flex: none;
+    }
+
+    .cta-btn.on-white {
+      border-color: var(--ink);
+      box-shadow: 0 6px 0 rgba(11, 9, 16, 0.16);
+    }
+
+    .cta-btn.on-white:hover {
+      box-shadow: 0 8px 0 rgba(11, 9, 16, 0.2);
+    }
+
+    .hero-meta {
+      margin: 16px 0 0;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hero-meta a {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .dl-toast {
+      margin: 14px auto 0;
+      max-width: 54ch;
+      padding: 12px 18px;
+      border-radius: 18px;
+      background: var(--white);
+      color: var(--ink);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      border: 2px solid var(--ink);
+      display: none;
+    }
+
+    .dl-toast.visible {
+      display: block;
+    }
+
+    .sticker-frame {
+      margin: 28px auto 0;
+      width: min(760px, 100%);
+      border-radius: 32px;
+      overflow: hidden;
+      border: 8px solid var(--white);
+      outline: 3px solid var(--ink);
+      box-shadow: 0 16px 0 var(--sky-deep);
+      background: var(--ink);
+    }
+
+    .sticker-frame.wide {
+      width: min(980px, 100%);
+      background: var(--sky);
+    }
+
+    .sticker-frame img {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+    }
+
+    .hero-still {
+      display: none;
+    }
+
+    /* Sections */
+    .section {
+      padding: 96px 0;
+    }
+
+    .section h2 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: var(--text-heading);
+      font-weight: 700;
+      line-height: 1.08;
+      letter-spacing: -0.025em;
+    }
+
+    .section-intro {
+      margin: 14px 0 0;
+      max-width: 58ch;
+      font-size: var(--text-body);
+      font-weight: 500;
+    }
+
+    /* Pets section */
+    .pets-section {
+      background: var(--cream);
+      border-top: 4px solid var(--ink);
+    }
+
+    .pets-section .section-intro {
+      color: var(--ink-muted);
+    }
+
+    .pet-stage {
+      margin-top: 48px;
+      display: grid;
+      grid-template-columns: minmax(220px, 320px) minmax(0, 1fr);
+      align-items: center;
+      gap: 48px;
+    }
+
+    .pet-portrait {
+      aspect-ratio: 1 / 1;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--cream-soft);
+      border: 6px solid var(--white);
+      outline: 3px solid var(--ink);
+      padding: 10px;
+      transition: background-color 220ms var(--ease);
+    }
+
+    .pet-portrait img {
+      width: 268px;
+      height: 268px;
+      object-fit: contain;
+    }
+
+    .pet-info h3 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: var(--text-body);
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+      transform-origin: left center;
+    }
+
+    .pet-quote {
+      margin: 10px 0 0;
+      max-width: 52ch;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .pet-detail {
+      margin: 12px 0 0;
+      max-width: 56ch;
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+
+    .pet-swatches {
+      margin-top: 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+    }
+
+    .swatch-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .swatch-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2px solid var(--ink);
+      display: inline-block;
+      flex: none;
+    }
+
+    .pet-tabs {
+      margin-top: 44px;
+      padding-top: 28px;
+      border-top: 1px solid var(--cream-line);
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .pet-tab {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      border-radius: 22px;
+      padding: 12px 6px 14px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-muted);
+      font-family: var(--font-body);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      transition: background-color 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease);
+    }
+
+    .pet-tab:hover {
+      background: var(--cream-soft);
+      color: var(--ink);
+      transform: translateY(-2px);
+    }
+
+    .pet-tab[aria-selected="true"] {
+      background: var(--ink);
+      color: var(--white);
+    }
+
+    .pet-tab img {
+      width: 82px;
+      height: 82px;
+      object-fit: contain;
+    }
+
+    /* Moves section */
+    .moves-section {
+      background: var(--ink);
+      color: var(--light);
+    }
+
+    .moves-section .section-intro {
+      color: var(--light-muted);
+    }
+
+    .moves-grid {
+      margin-top: 52px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 44px 36px;
+    }
+
+    .move-item {
+      padding-top: 24px;
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .move-item img {
+      width: 148px;
+      height: 148px;
+      object-fit: contain;
+      margin-bottom: 14px;
+    }
+
+    .move-item h3 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--gold);
+    }
+
+    .move-item p {
+      margin: 6px 0 0;
+      max-width: 34ch;
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--light-muted);
+    }
+
+    .moves-note {
+      margin: 48px 0 0;
+      padding-top: 24px;
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+      max-width: 65ch;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--light-muted);
+    }
+
+    /* Island section */
+    .island-section {
+      background: var(--sky);
+      text-align: center;
+    }
+
+    .island-section .section-intro {
+      margin-left: auto;
+      margin-right: auto;
+      color: var(--ink-muted);
+    }
+
+    .wardrobe-wrap {
+      margin: 48px auto 0;
+      max-width: 880px;
+    }
+
+    .wardrobe-wrap img {
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .wardrobe-caption {
+      margin: 14px auto 0;
+      max-width: 60ch;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+    }
+
+    /* Utility & download section */
+    .download-section {
+      background: var(--white);
+      border-top: 4px solid var(--ink);
+    }
+
+    .download-grid {
+      margin-top: 48px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.85fr);
+      gap: 56px;
+      align-items: start;
+    }
+
+    .feature-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .feature-list li {
+      padding: 20px 0;
+      border-top: 1px solid #E1E7E7;
+    }
+
+    .feature-list li:last-child {
+      border-bottom: 1px solid #E1E7E7;
+    }
+
+    .feature-list h3 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .feature-list p {
+      margin: 6px 0 0;
+      max-width: 56ch;
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+
+    .download-panel {
+      background: var(--surface);
+      border-radius: 28px;
+      padding: 32px;
+    }
+
+    .download-panel h3 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: var(--text-body);
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .download-sub {
+      margin: 8px 0 22px;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .alt-links {
+      margin: 20px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+    }
+
+    .alt-links a {
+      color: var(--ink-muted);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      width: fit-content;
+      transition: color 160ms var(--ease);
+    }
+
+    .alt-links a:hover {
+      color: var(--ink);
+    }
+
+    .smartscreen {
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px solid #D5E0E0;
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+    }
+
+    .smartscreen summary {
+      font-weight: 700;
+      color: var(--ink);
+      cursor: pointer;
+    }
+
+    .smartscreen p {
+      margin: 10px 0 0;
+      font-size: var(--text-sm);
+      line-height: 1.55;
+    }
+
+    .shortcuts {
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px solid #D5E0E0;
+    }
+
+    .shortcuts-title {
+      margin: 0 0 10px;
+      font-size: var(--text-sm);
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .shortcut-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 5px 0;
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .shortcut-key {
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    /* Footer */
+    .site-footer {
+      background: var(--ink);
+      color: var(--light-muted);
+      padding: 40px 0;
+    }
+
+    .footer-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      font-size: var(--text-sm);
+    }
+
+    .footer-brand {
+      font-family: var(--font-display);
+      font-size: 1.4rem;
+      font-weight: 700;
+      color: var(--white);
+      letter-spacing: -0.02em;
+    }
+
+    .footer-brand span {
+      color: var(--gold);
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 24px;
+      font-weight: 600;
+    }
+
+    .footer-links a {
+      text-decoration: none;
+      transition: color 160ms var(--ease);
+    }
+
+    .footer-links a:hover {
+      color: var(--white);
+    }
+
+    /* Responsive */
+    @media (max-width: 900px) {
+      .pet-stage {
+        grid-template-columns: 1fr;
+        gap: 28px;
+        text-align: center;
+        justify-items: center;
+      }
+
+      .pet-swatches {
+        justify-content: center;
+      }
+
+      .pet-tabs {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+
+      .moves-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .download-grid {
+        grid-template-columns: 1fr;
+        gap: 40px;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .wrap {
+        width: calc(100% - 32px);
+      }
+
+      .nav-links {
+        gap: 16px;
+      }
+
+      .nav-links .hide-sm {
+        display: none;
+      }
+
+      .hero {
+        padding: 96px 0 56px;
+      }
+
+      .section {
+        padding: 68px 0;
+      }
+
+      .sticker-frame {
+        border-width: 5px;
+        border-radius: 22px;
+        box-shadow: 0 10px 0 var(--sky-deep);
+      }
+
+      .pet-portrait {
+        width: 210px;
+        height: 210px;
+      }
+
+      .pet-portrait img {
+        width: 184px;
+        height: 184px;
+      }
+
+      .meta-sep-alt {
+        display: none;
+      }
+
+      .meta-alt {
+        display: block;
+        margin-top: 4px;
+      }
+
+      .pet-tabs {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .pet-tab img {
+        width: 68px;
+        height: 68px;
+      }
+
+      .moves-grid {
+        grid-template-columns: 1fr;
+        gap: 28px;
+      }
+
+      .download-panel {
+        padding: 24px 20px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .cloud { animation: none; left: 8%; }
+      .cloud.c2 { left: 68%; }
+      .cloud.c3 { display: none; }
+      .hero-gif { display: none; }
+      .hero-still { display: block; }
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header" id="siteHeader">
+    <div class="wrap nav-row">
+      <a class="brand" href="#top" aria-label="Dotkin home">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>dot<span class="brand-kin">kin</span></span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#pets">Pets</a>
+        <a href="#moves" class="hide-sm">Moves</a>
+        <a href="#island">Island</a>
+        <a href="#download">Download</a>
+        <a href="https://github.com/Abinanthan-CG/dotkin" class="hide-sm">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="clouds" aria-hidden="true">
+        <svg class="cloud c1" viewBox="0 0 300 130">
+          <circle cx="34" cy="92" r="24"/><circle cx="74" cy="78" r="34"/><circle cx="136" cy="56" r="52"/>
+          <circle cx="196" cy="72" r="42"/><circle cx="248" cy="90" r="28"/><circle cx="150" cy="92" r="38"/><circle cx="100" cy="94" r="28"/>
+        </svg>
+        <svg class="cloud c2" viewBox="0 0 300 130">
+          <circle cx="34" cy="92" r="24"/><circle cx="74" cy="78" r="34"/><circle cx="136" cy="56" r="52"/>
+          <circle cx="196" cy="72" r="42"/><circle cx="248" cy="90" r="28"/><circle cx="150" cy="92" r="38"/><circle cx="100" cy="94" r="28"/>
+        </svg>
+        <svg class="cloud c3" viewBox="0 0 300 130">
+          <circle cx="34" cy="92" r="24"/><circle cx="74" cy="78" r="34"/><circle cx="136" cy="56" r="52"/>
+          <circle cx="196" cy="72" r="42"/><circle cx="248" cy="90" r="28"/><circle cx="150" cy="92" r="38"/><circle cx="100" cy="94" r="28"/>
+        </svg>
+      </div>
+      <div class="wrap hero-inner">
+        <h1>A tiny 3D pet that is your cursor</h1>
+        <p class="hero-copy">Walks beside your pointer, reacts to every click, and lives on its own floating island. Free for Windows 10 and 11.</p>
+        <a class="cta-btn" data-dl="installer" href="https://github.com/Abinanthan-CG/dotkin/releases/download/v2.0.0/Dotkin-Setup-2.0.0.exe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 4v11"/>
+            <path d="m7 11 5 5 5-5"/>
+            <path d="M5 20h14"/>
+          </svg>
+          <span data-dl-label>Download for Windows</span>
+        </a>
+        <p class="hero-meta">
+          <span data-rel-version>v2.0.0</span> &middot;
+          <span data-rel-size>6.9 MB</span> installer &middot;
+          Windows 10/11 (64-bit)<span class="meta-sep-alt" aria-hidden="true"> &middot; </span>
+          <a class="meta-alt" href="#download">Other options</a>
+        </p>
+        <p class="dl-toast" id="dlToast" role="status" aria-live="polite"></p>
+        <div class="sticker-frame">
+          <img class="hero-gif" src="./assets/hero-demo.gif" alt="Dotkin preview showing VOID EATER walking with the cursor and zooming into the floating island" width="600" height="338">
+          <img class="hero-still" src="./assets/island-preview.png" alt="Dotkin floating island with VOID EATER, Miko, and Fox" width="1080" height="608">
+        </div>
+      </div>
+    </section>
+
+    <section class="section pets-section" id="pets">
+      <div class="wrap">
+        <h2>Seven 3D companions, zero sprites</h2>
+        <p class="section-intro">Switch pets anytime from the system tray or the island. Every companion is built in 3D and rendered live in native C++20 from any angle.</p>
+
+        <div class="pet-stage" aria-live="polite">
+          <div class="pet-portrait" id="petPortraitBg">
+            <img id="petPortrait" src="./assets/cast-void-eater.png" alt="VOID EATER animated 3D preview" width="160" height="160">
+          </div>
+          <div class="pet-info">
+            <h3 id="petName">VOID EATER</h3>
+            <p class="pet-quote" id="petQuote">Swallows the void, and whatever you put away.</p>
+            <p class="pet-detail" id="petDetail">Unhurried and exact. Floats on a loaf throne while you scroll, spins ring eyes while Windows loads, and melts into liquid void when you shake the mouse.</p>
+            <div class="pet-swatches" id="petSwatches">Signature coat only. Fits all five 3D accessories.</div>
+          </div>
+        </div>
+
+        <div class="pet-tabs" role="tablist" aria-label="Choose a companion">
+          <button class="pet-tab" type="button" role="tab" aria-selected="true" data-pet="void_eater">
+            <img src="./assets/cast-void-eater.png" alt="" width="82" height="82" loading="lazy">
+            <span>VOID EATER</span>
+          </button>
+          <button class="pet-tab" type="button" role="tab" aria-selected="false" data-pet="miko">
+            <img src="./assets/cast-miko.png" alt="" width="82" height="82" loading="lazy">
+            <span>Miko</span>
+          </button>
+          <button class="pet-tab" type="button" role="tab" aria-selected="false" data-pet="fox">
+            <img src="./assets/cast-fox.png" alt="" width="82" height="82" loading="lazy">
+            <span>Fox</span>
+          </button>
+          <button class="pet-tab" type="button" role="tab" aria-selected="false" data-pet="dog">
+            <img src="./assets/cast-dog.png" alt="" width="82" height="82" loading="lazy">
+            <span>Dog</span>
+          </button>
+          <button class="pet-tab" type="button" role="tab" aria-selected="false" data-pet="rabbit">
+            <img src="./assets/cast-rabbit.png" alt="" width="82" height="82" loading="lazy">
+            <span>Rabbit</span>
+          </button>
+          <button class="pet-tab" type="button" role="tab" aria-selected="false" data-pet="hamster">
+            <img src="./assets/cast-hamster.png" alt="" width="82" height="82" loading="lazy">
+            <span>Hamster</span>
+          </button>
+          <button class="pet-tab" type="button" role="tab" aria-selected="false" data-pet="capybara">
+            <img src="./assets/cast-capybara.png" alt="" width="82" height="82" loading="lazy">
+            <span>Capybara</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section moves-section" id="moves">
+      <div class="wrap">
+        <h2>Reacts to every click, drag, and scroll</h2>
+        <p class="section-intro">Your real Windows pointer stays locked to a crisp dot, crosshair, or native arrow, so clicks and text selection never drift.</p>
+
+        <div class="moves-grid">
+          <div class="move-item">
+            <img src="./assets/move-walk.png" alt="VOID EATER walking and galloping" width="148" height="148" loading="lazy">
+            <h3>Walk and gallop</h3>
+            <p>Planted steps in every direction that smoothly pick up speed when you move across the screen.</p>
+          </div>
+          <div class="move-item">
+            <img src="./assets/move-swat.png" alt="VOID EATER swatting a click" width="148" height="148" loading="lazy">
+            <h3>Click swat</h3>
+            <p>Quick left paw, right paw, or both paws on middle click without delaying your actual input.</p>
+          </div>
+          <div class="move-item">
+            <img src="./assets/move-drag.png" alt="VOID EATER gripping and pulling a file" width="148" height="148" loading="lazy">
+            <h3>File drag</h3>
+            <p>Takes hold beside your pointer and pulls along whenever you drag files, tabs, or windows.</p>
+          </div>
+          <div class="move-item">
+            <img src="./assets/move-scroll.png" alt="VOID EATER floating on a scroll loaf" width="148" height="148" loading="lazy">
+            <h3>Scroll throne</h3>
+            <p>Hops up as a loaf and glides along with your scroll wheel or two-finger touchpad swipe.</p>
+          </div>
+          <div class="move-item">
+            <img src="./assets/move-loading.png" alt="VOID EATER with spinning loading ring eyes" width="148" height="148" loading="lazy">
+            <h3>Loading rings</h3>
+            <p>Turns its eyes into spinning rings whenever Windows shows a busy cursor.</p>
+          </div>
+          <div class="move-item">
+            <img src="./assets/move-shake.png" alt="VOID EATER melting into liquid void" width="148" height="148" loading="lazy">
+            <h3>Shake melt</h3>
+            <p>Melts into liquid void and reforms around your pointer when you give the mouse a quick shake.</p>
+          </div>
+        </div>
+
+        <p class="moves-note">Miko brings its own sleepy moveset: one lazy paw on scroll, head-push drags, slow biscuits while Windows is busy, and long stretches when woken up.</p>
+      </div>
+    </section>
+
+    <section class="section island-section" id="island">
+      <div class="wrap">
+        <h2>A cozy island when you take a break</h2>
+        <p class="section-intro">Double-click the tray icon to visit up to three pets on a turnable 3D island. Your normal Windows pointer returns automatically whenever your cursor enters the island.</p>
+
+        <div class="sticker-frame wide">
+          <img src="./assets/island-preview.png" alt="The interactive Dotkin floating island with VOID EATER, Miko, Fox, beds, trees, pond, yarn ball, and menu" width="1080" height="608" loading="lazy">
+        </div>
+
+        <div class="wardrobe-wrap">
+          <img src="./assets/wardrobe.png" alt="Dotkin 3D accessories including crown, glasses, scarf, bow, bell collar, and fox coat colours" width="960" height="210" loading="lazy">
+          <p class="wardrobe-caption">Stroke pets, toss yarn, hand-feed fish biscuits, wave the feather wand, decorate the yard, and mix five 3D accessories: bell collar, bow, scarf, little crown, and round glasses. Fox also includes Natural, Snow, and Night coats.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section download-section" id="download">
+      <div class="wrap">
+        <h2>Built to stay light and out of your way</h2>
+        <div class="download-grid">
+          <ul class="feature-list">
+            <li>
+              <h3>Crash-safe cursor guard</h3>
+              <p>A detached watchdog restores your normal Windows pointer automatically if Dotkin ever closes unexpectedly. A manual restore script is included too.</p>
+            </li>
+            <li>
+              <h3>Private by design</h3>
+              <p>Makes zero network requests, collects zero telemetry, and never uses a keyboard hook. Typing fade checks only input timestamps.</p>
+            </li>
+            <li>
+              <h3>Screenshots and OBS ready</h3>
+              <p>Hide Dotkin from Snipping Tool, Discord, and OBS anytime while keeping it visible on your own screen.</p>
+            </li>
+            <li>
+              <h3>Mouse and precision touchpad</h3>
+              <p>Handles taps, clickpad presses, two-finger right-click, and natural two-finger scrolling while rejecting palms and pinch zoom.</p>
+            </li>
+            <li>
+              <h3>Fast on everyday laptops</h3>
+              <p>Written in native C++20 with no Electron runtime. Paces cleanly up to 165 Hz while moving and drops to idle in fullscreen games or videos.</p>
+            </li>
+          </ul>
+
+          <div class="download-panel">
+            <h3>Get Dotkin for Windows</h3>
+            <p class="download-sub">Latest release: <strong data-rel-version>v2.0.0</strong> (<span data-rel-size>6.9 MB</span>). Requires Windows 10 or 11 (64-bit). Includes clean uninstall.</p>
+            <a class="cta-btn on-white" data-dl="installer" href="https://github.com/Abinanthan-CG/dotkin/releases/download/v2.0.0/Dotkin-Setup-2.0.0.exe">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 4v11"/>
+                <path d="m7 11 5 5 5-5"/>
+                <path d="M5 20h14"/>
+              </svg>
+              <span>Download installer</span>
+            </a>
+            <ul class="alt-links">
+              <li><a data-dl="portable" href="https://github.com/Abinanthan-CG/dotkin/releases/download/v2.0.0/Dotkin-v2.0.0-portable-x64.zip">Portable zip (no installer or admin needed)</a></li>
+              <li><a data-dl="uiaccess" href="https://github.com/Abinanthan-CG/dotkin/releases/download/v2.0.0/Dotkin-v2.0.0-uiaccess-unsigned-x64.zip">UIAccess bundle (draws over Start Menu and elevated apps)</a></li>
+              <li><a data-dl="checksums" href="https://github.com/Abinanthan-CG/dotkin/releases/download/v2.0.0/SHA256SUMS.txt">SHA-256 checksums</a></li>
+              <li><a href="https://github.com/Abinanthan-CG/dotkin/releases/latest">View full release notes on GitHub</a></li>
+            </ul>
+
+            <details class="smartscreen">
+              <summary>Why does Windows show a warning?</summary>
+              <p>Dotkin is a free hobby project without a paid code-signing certificate, so Windows SmartScreen may show a blue popup on a fresh release. Click <strong>More info</strong>, then <strong>Run anyway</strong>. Every release is compiled publicly on GitHub Actions straight from the open source code, and you can verify the download with SHA256SUMS.txt.</p>
+            </details>
+
+            <div class="shortcuts">
+              <p class="shortcuts-title">Keyboard shortcuts</p>
+              <div class="shortcut-row"><span>Pause or resume</span><span class="shortcut-key">Ctrl + Alt + Shift + P</span></div>
+              <div class="shortcut-row"><span>Hide from capture</span><span class="shortcut-key">Ctrl + Alt + Shift + H</span></div>
+              <div class="shortcut-row"><span>Restore cursor and exit</span><span class="shortcut-key">Ctrl + Alt + Shift + C</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <div class="footer-brand">dot<span>kin</span></div>
+      <div class="footer-links">
+        <a href="https://github.com/Abinanthan-CG/dotkin">GitHub</a>
+        <a href="https://github.com/Abinanthan-CG/dotkin/releases/latest">Releases</a>
+        <a href="https://github.com/Abinanthan-CG/dotkin/blob/main/LICENSE">Free-Use License</a>
+      </div>
+      <div>Made by Abinanthan. Free to use, never sold.</div>
+    </div>
+  </footer>
+
+  <script>
+    "use strict";
+
+    const header = document.getElementById("siteHeader");
+    const syncHeader = () => header.classList.toggle("scrolled", window.scrollY > 24);
+    window.addEventListener("scroll", syncHeader, { passive: true });
+    syncHeader();
+
+    const PET_DATA = {
+      void_eater: {
+        name: "VOID EATER",
+        img: "./assets/cast-void-eater.png",
+        bg: "#E2DEEF",
+        quote: "Swallows the void, and whatever you put away.",
+        detail: "Unhurried and exact. Floats on a loaf throne while you scroll, spins ring eyes while Windows loads, and melts into liquid void when you shake the mouse.",
+        swatches: null,
+        coatNote: "Signature coat only. Fits all five 3D accessories."
+      },
+      miko: {
+        name: "Miko",
+        img: "./assets/cast-miko.png",
+        bg: "#F3E6D8",
+        quote: "A big sleepy kitty. Everything can wait.",
+        detail: "Heavy steps and calm energy. Scrolls with one lazy paw, pushes drags with its head, makes slow biscuits while Windows is busy, and stretches when woken up.",
+        swatches: null,
+        coatNote: "Signature coat only. Fits all five 3D accessories."
+      },
+      fox: {
+        name: "Fox",
+        img: "./assets/cast-fox.png",
+        bg: "#F6E2D0",
+        quote: "Quick, bright, and always ready to chase the pointer.",
+        detail: "Brisk footsteps and a big fluffy tail. Uses the shared real-time 3D moveset and brings three switchable coat colours.",
+        swatches: [
+          { name: "Natural", hex: "#E06B2A" },
+          { name: "Snow", hex: "#EDEAF0" },
+          { name: "Night", hex: "#4C4A63" }
+        ]
+      },
+      dog: {
+        name: "Dog",
+        img: "./assets/cast-dog.png",
+        bg: "#F6EAD2",
+        quote: "Eager footsteps and floppy ears right beside your hand.",
+        detail: "Warm golden pup with bouncy energy that trots eagerly after your cursor and hops right into every click and drag.",
+        swatches: null,
+        coatNote: "Fits all five 3D accessories."
+      },
+      rabbit: {
+        name: "Rabbit",
+        img: "./assets/cast-rabbit.png",
+        bg: "#EFE3D6",
+        quote: "Tall ears, soft hops, and twitchy curiosity.",
+        detail: "Compact and light-footed with long expressive ears that tilt as you steer across your desktop.",
+        swatches: null,
+        coatNote: "Fits all five 3D accessories."
+      },
+      hamster: {
+        name: "Hamster",
+        img: "./assets/cast-hamster.png",
+        bg: "#F7E9CE",
+        quote: "Tiny round paws and frantic little bursts of speed.",
+        detail: "Small enough to tuck neatly next to any button, yet full of animated charm when you click or scroll.",
+        swatches: null,
+        coatNote: "Fits all five 3D accessories."
+      },
+      capybara: {
+        name: "Capybara",
+        img: "./assets/cast-capybara.png",
+        bg: "#E9DFD4",
+        quote: "Unbothered. Completely chill no matter how fast you work.",
+        detail: "Wide, calm, and quietly dependable. Keeps steady pace beside your pointer and looks great wearing the little crown.",
+        swatches: null,
+        coatNote: "Fits all five 3D accessories."
+      }
+    };
+
+    const portrait = document.getElementById("petPortrait");
+    const portraitBg = document.getElementById("petPortraitBg");
+    const petName = document.getElementById("petName");
+    const petQuote = document.getElementById("petQuote");
+    const petDetail = document.getElementById("petDetail");
+    const petSwatches = document.getElementById("petSwatches");
+    const tabs = [...document.querySelectorAll(".pet-tab")];
+
+    function selectPet(key) {
+      const pet = PET_DATA[key];
+      if (!pet) return;
+      for (const tab of tabs) {
+        const active = tab.dataset.pet === key;
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+      }
+      portrait.src = pet.img;
+      portrait.alt = `${pet.name} animated 3D preview`;
+      portraitBg.style.backgroundColor = pet.bg;
+      petName.textContent = pet.name;
+      petQuote.textContent = pet.quote;
+      petDetail.textContent = pet.detail;
+      petSwatches.textContent = "";
+      if (pet.swatches) {
+        for (const sw of pet.swatches) {
+          const item = document.createElement("span");
+          item.className = "swatch-item";
+          const dot = document.createElement("span");
+          dot.className = "swatch-dot";
+          dot.style.backgroundColor = sw.hex;
+          item.append(dot, document.createTextNode(sw.name));
+          petSwatches.append(item);
+        }
+      } else {
+        petSwatches.textContent = pet.coatNote;
+      }
+    }
+
+    tabs.forEach((tab, index) => {
+      tab.tabIndex = index === 0 ? 0 : -1;
+      tab.addEventListener("click", () => selectPet(tab.dataset.pet));
+      tab.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        e.preventDefault();
+        const next = tabs[(index + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+        next.focus();
+        selectPet(next.dataset.pet);
+      });
+    });
+
+    // Live latest release lookup with instant fallback to v2.0.0
+    const REPO = "Abinanthan-CG/dotkin";
+    const CACHE_KEY = "dotkin-latest-release-v1";
+    let currentFile = "Dotkin-Setup-2.0.0.exe";
+
+    function applyRelease(rel) {
+      if (!rel || !rel.tag) return;
+      if (rel.installerName) currentFile = rel.installerName;
+      for (const el of document.querySelectorAll("[data-rel-version]")) el.textContent = rel.tag;
+      if (rel.installerSize) {
+        for (const el of document.querySelectorAll("[data-rel-size]")) el.textContent = rel.installerSize;
+      }
+      const map = {
+        installer: rel.installerUrl,
+        portable: rel.portableUrl,
+        uiaccess: rel.uiaccessUrl,
+        checksums: rel.checksumsUrl
+      };
+      for (const [kind, url] of Object.entries(map)) {
+        if (!url) continue;
+        for (const a of document.querySelectorAll(`a[data-dl="${kind}"]`)) a.href = url;
+      }
+    }
+
+    async function loadLatestRelease() {
+      try {
+        const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || "null");
+        if (cached && Date.now() - cached.at < 10 * 60 * 1000) {
+          applyRelease(cached.data);
+          return;
+        }
+      } catch {}
+
+      try {
+        const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+          headers: { Accept: "application/vnd.github+json" }
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const assets = Array.isArray(json.assets) ? json.assets : [];
+        const pick = (re) => assets.find((a) => re.test(a.name));
+        const installer = pick(/^Dotkin-Setup-.*\.exe$/i) || pick(/\.exe$/i);
+        const portable = pick(/portable.*\.zip$/i);
+        const uiaccess = pick(/uiaccess.*\.zip$/i);
+        const checksums = pick(/SHA256SUMS\.txt$/i);
+        const data = {
+          tag: json.tag_name,
+          installerUrl: installer && installer.browser_download_url,
+          installerName: installer && installer.name,
+          installerSize: installer && installer.size ? `${(installer.size / (1024 * 1024)).toFixed(1)} MB` : null,
+          portableUrl: portable && portable.browser_download_url,
+          uiaccessUrl: uiaccess && uiaccess.browser_download_url,
+          checksumsUrl: checksums && checksums.browser_download_url
+        };
+        applyRelease(data);
+        try {
+          sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data }));
+        } catch {}
+      } catch {}
+    }
+
+    const dlToast = document.getElementById("dlToast");
+    for (const btn of document.querySelectorAll('a[data-dl="installer"]')) {
+      btn.addEventListener("click", () => {
+        dlToast.textContent = `Downloading ${currentFile}. If Windows shows a blue "Windows protected your PC" popup, click More info, then Run anyway.`;
+        dlToast.classList.add("visible");
+      });
+    }
+
+    loadLatestRelease();
+  </script>
+</body>
+</html>

@@ -1942,6 +1942,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     bool fullscreenPaused = false;
     bool appPaused = false;
     bool islandPaused = false;
+    bool wasIslandPaused = false;
     bool onPopupMenu = false;
 
     POINT prevPollPt = startPt;
@@ -1969,9 +1970,39 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         return true;
     };
 
-    auto isIslandFocused = []() -> bool {
+    auto isCursorInIsland = [&]() -> bool {
         HWND h = g_island.hwnd.load();
-        return h != nullptr && GetForegroundWindow() == h && IsWindowVisible(h) && !IsIconic(h);
+        if (!h || !IsWindowVisible(h) || IsIconic(h)) return false;
+        if (g_island.film.load()) return true;
+        // Keep paused if the user started dragging inside the island (spinning, moving decor, or moving the window)
+        // and briefly sweeps outside the border before releasing the button.
+        if (wasIslandPaused && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)) return true;
+        POINT cur{};
+        if (!GetCursorPos(&cur)) return false;
+        RECT islRc{};
+        if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &islRc, sizeof(islRc)))) {
+            if (!GetWindowRect(h, &islRc)) return false;
+        }
+        if (!PtInRect(&islRc, cur)) return false;
+        // Ensure no other visible, non-click-through window covers the island at cur (skip our own overlay/toast).
+        const DWORD selfPid = GetCurrentProcessId();
+        int hops = 0;
+        for (HWND w = GetWindow(h, GW_HWNDPREV); w && hops < 500; w = GetWindow(w, GW_HWNDPREV), ++hops) {
+            if (!IsWindowVisible(w) || IsIconic(w)) continue;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            if (pid == selfPid) continue;
+            LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+            if ((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT)) continue;
+            DWORD cloaked = 0;
+            if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) continue;
+            RECT wr{};
+            if (FAILED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &wr, sizeof(wr)))) {
+                if (!GetWindowRect(w, &wr)) continue;
+            }
+            if (wr.right > wr.left && wr.bottom > wr.top && PtInRect(&wr, cur)) return false;
+        }
+        return true;
     };
 
     while (g_running.load()) {
@@ -1991,11 +2022,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
         g_toast.Update();
 
-        islandPaused = isIslandFocused();
+        islandPaused = isCursorInIsland();
         bool contextPaused = g_paused.load() || fullscreenPaused || appPaused || islandPaused || g_locked;
         if (contextPaused && !g_toast.IsActive()) {
-            // Nothing to show. A game's mouse reports must not wake it: only real messages (menu, shortcut) do.
-            MsgWaitForMultipleObjects(0, nullptr, FALSE, islandPaused ? 50 : 250, g_island.running.load() ? QS_ALLINPUT : QS_POSTMESSAGE | QS_HOTKEY | QS_SENDMESSAGE | QS_TIMER);
+            // While hovering inside the island, poll at ~60 Hz so leaving wakes the pet immediately without waking on every raw mouse tick.
+            const DWORD waitMs = islandPaused ? 16 : 250;
+            const DWORD wakeMask = islandPaused
+                ? (QS_POSTMESSAGE | QS_HOTKEY | QS_SENDMESSAGE | QS_TIMER)
+                : (g_island.running.load() ? QS_ALLINPUT : QS_POSTMESSAGE | QS_HOTKEY | QS_SENDMESSAGE | QS_TIMER);
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, waitMs, wakeMask);
         } else if (cursorGone && !g_toast.IsActive()) {
             MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_POSTMESSAGE | QS_HOTKEY | QS_SENDMESSAGE | QS_TIMER);
         } else if (calm && !g_toast.IsActive()) {
@@ -2095,7 +2130,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         bool typingActive = g_typingHidden.load();
         // Windows SPI_SETMOUSEVANISH clears CURSOR_SHOWING while typing; keep the cat visible as a ghost instead of vanishing it.
         bool vanishedByTyping = !osCursorVisible && typingActive;
-        islandPaused = isIslandFocused();
+        islandPaused = isCursorInIsland();
         contextPaused = g_paused.load() || fullscreenPaused || appPaused || islandPaused || g_locked;
         bool hardHidden = contextPaused || (!osCursorVisible && !vanishedByTyping);
 
@@ -2108,10 +2143,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             if (contextPaused) {
                 RestoreSystemCursorsOnly();
             }
+            wasIslandPaused = islandPaused;
             calm = false;
             g_cat->ForgetHand();
             QueryPerformanceCounter(&lastTime);
             continue;
+        }
+        if (wasIslandPaused) {
+            wasIslandPaused = false;
+            g_typingHidden.store(false);
+            g_cat->Reset(static_cast<float>(pt.x), static_cast<float>(pt.y));
+            hasRenderedOnce = false;
+            lastDoing.clear();
         }
 
         if (g_pointerStyle.load() != 3 && !g_cursorSwapped.load()) {

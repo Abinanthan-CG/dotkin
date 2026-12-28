@@ -22,7 +22,11 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#ifdef UseUIAccess
 PrivilegesRequired=admin
+#else
+PrivilegesRequired=lowest
+#endif
 OutputDir=..\dist
 OutputBaseFilename=Dotkin-Setup-{#AppVersion}
 Compression=lzma2/max
@@ -59,7 +63,11 @@ Name: "{autoprograms}\Restore Windows Cursor"; Filename: "powershell.exe"; Param
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExeName}"""; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
+#ifdef UseUIAccess
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+#else
+Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+#endif
 
 [Code]
 const
