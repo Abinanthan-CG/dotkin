@@ -5,7 +5,7 @@
 ; For signed UIAccess releases, sign build\dotkin-uiaccess.exe first and compile with /DUseUIAccess=1.
 
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.0.1"
 #endif
 
 #define AppName "Dotkin"

@@ -20,7 +20,7 @@ public:
         int own = 0;
         ReadNumbers(numbers, plain_, temper_, own);
         animal_ = plain_;
-        clock_ = static_cast<float>(luck % 60);   // two of a kind do not blink together
+        clock_ = static_cast<double>(luck % 60);   // two of a kind do not blink together
     }
     void Colour(int n) override { animal_ = n > 0 && n < colourCount_ ? Dyed(plain_, colours_[n]) : plain_; }
 
@@ -29,6 +29,7 @@ public:
         doing_ = moves::kStand;
         held_ = busy_ = false;
         tapAt_ = 1e6f;
+        sinceWheel_ = 1e6f;
         since_ = 1e3f;
         velX_ = velY_ = speed_ = 0.0f;
         StartAt(x, y);
@@ -54,7 +55,9 @@ public:
         const bool shaken = dx != 0.0f || dy != 0.0f ? counter_.Move(t, x_, y_, held_, dpi) : counter_.Rest(t);
         if (Stirs(idle_ > kSleepy ? 5.0f : 2.5f)) idle_ = 0.0f;
         else idle_ += dt;
-        clock_ += dt;
+        clock_ += static_cast<double>(dt);
+        if (clock_ >= 14400.0) clock_ -= 14400.0;
+        const float clk = static_cast<float>(clock_);
         since_ += dt;
         tapAt_ += dt;
         sinceWheel_ += dt;
@@ -86,17 +89,17 @@ public:
         const FourLeg& c = animal_.body;
         switch (doing_) {
             case moves::kWalk:
-            case moves::kRun: moves::Go(m, c, temper_, fast_, since_, clock_); break;
+            case moves::kRun: moves::Go(m, c, temper_, fast_, since_, clk); break;
             case moves::kClick:
-                moves::Alive(m, temper_, clock_);
+                moves::Alive(m, temper_, clk);
                 moves::Tap(m, c, temper_, paw_, tapAt_);
                 break;
-            case moves::kDrag: moves::Drag(m, c, temper_, since_, clock_); break;
-            case moves::kScroll: moves::Ride(m, c, temper_, way_, rides_, clock_); break;
-            case moves::kWait: moves::Wait(m, c, temper_, since_, clock_); break;
-            case moves::kSleep: moves::Sleep(m, c, temper_, since_, clock_); break;
-            case moves::kShakeOff: moves::ShakeOff(m, c, temper_, since_, clock_); break;
-            default: moves::Stand(m, temper_, clock_);
+            case moves::kDrag: moves::Drag(m, c, temper_, since_, clk); break;
+            case moves::kScroll: moves::Ride(m, c, temper_, way_, rides_, clk); break;
+            case moves::kWait: moves::Wait(m, c, temper_, since_, clk); break;
+            case moves::kSleep: moves::Sleep(m, c, temper_, since_, clk); break;
+            case moves::kShakeOff: moves::ShakeOff(m, c, temper_, since_, clk); break;
+            default: moves::Stand(m, temper_, clk);
         }
         const float over = doing_ == moves::kClick ? 0.05f : (doing_ == moves::kStand || doing_ == moves::kSleep ? 0.28f : 0.14f);
         pose_ = since_ < over ? void_eater::Blend(old_, m, Smoothstep(0.0f, 1.0f, since_ / over)) : m;
@@ -105,7 +108,7 @@ public:
             now_ = 0.0;
             stirredAt_ = handAt_ = -1e9;
             counter_ = {};
-            clock_ = 0.0f;
+            clock_ = 0.0;
         }
     }
 
@@ -182,7 +185,8 @@ private:
     int colourCount_ = 0;
     moves::Move doing_ = moves::kStand;
     Rest pose_{}, old_{};
-    float clock_ = 0.0f, since_ = 1e3f, fast_ = 0.0f, rides_ = 0.0f, way_ = 1.0f, sinceWheel_ = 1e6f, tapAt_ = 1e6f;
+    double clock_ = 0.0;
+    float since_ = 1e3f, fast_ = 0.0f, rides_ = 0.0f, way_ = 1.0f, sinceWheel_ = 1e6f, tapAt_ = 1e6f;
     float downX_ = 0.0f, downY_ = 0.0f;
     int paw_ = 1;
     bool held_ = false, busy_ = false;

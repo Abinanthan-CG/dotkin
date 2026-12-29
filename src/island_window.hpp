@@ -281,6 +281,22 @@ struct Window {
             args->put_Handled(TRUE);
             return S_OK;
         }).Get(), &token);
+        view->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>([this](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+            COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+            if (args) args->get_ProcessFailedKind(&kind);
+            const bool fatal =
+                kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED ||
+                kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ||
+                kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE;
+            if (fatal || film.load()) {
+                Film(false);
+            }
+            if (fatal) {
+                const HWND h = hwnd.load();
+                if (h && IsWindow(h)) PostMessageW(h, WM_CLOSE, 0, 0);
+            }
+            return S_OK;
+        }).Get(), &token);
         Fit();
         view->Navigate((std::wstring(kHome) + L"index.html").c_str());
         controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);

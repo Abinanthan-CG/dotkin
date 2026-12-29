@@ -31,10 +31,11 @@ const cannot=(p,f)=>{(f.not=f.not||new Set()).add(p);setTimeout(()=>f.not&&f.not
 function feeds(p,dt){p.hungry-=dt;p.look-=dt;let f=p.food;const over=s=>{stopFeed(p);f=null;rests(p,s)};
   if(f&&(!(f===hand?hand.on&&f.bites>0:f.k==="bowl"?ITEMS.includes(f)&&!f.out&&f!==held&&f.food>.04:FOOD.includes(f))||f.by&&f.by!==p))over(mix(4,9,Math.random()));
   if(!f){if(p.acts||p.shake>0||(p.then&&p.then.k==="call"))return false;const all=[...FOOD.filter(o=>!o.by&&!(o.not&&o.not.has(p))),...(hand&&hand.k==="treat"&&hand.on&&hand.bites>0&&!hand.by?[hand]:[]),...(p.hungry<0?ITEMS.filter(o=>o.k==="bowl"&&!o.out&&o!==held&&o.food>.04&&!o.by&&!(o.not&&o.not.has(p))):[])];
-    if(!all.length)return false;f=p.food=all.reduce((a,b)=>near(b,p)<near(a,p)?b:a);p.notice=.15+.35*Math.random();p.settle=p.tries=0;p.eating=0;stopActs(p);p.then=p.play=p.hunt=null;p.side0=f===hand?0:[0,.3,-.3,.6,-.6,.9,-.9,1.3,-1.3,1.8,-1.8,2.5,-2.5].find(k=>stands(...table(f,k,gapOf(f))));if(p.side0===undefined){cannot(p,f);p.food=null;return false}}
+    if(!all.length)return false;f=p.food=all.reduce((a,b)=>near(b,p)<near(a,p)?b:a);p.notice=.15+.35*Math.random();p.settle=p.tries=0;p.eating=0;stopActs(p);p.then=p.play=p.hunt=null;const pickSide=o=>[0,.3,-.3,.6,-.6,.9,-.9,1.3,-1.3,1.8,-1.8,2.5,-2.5,Math.PI].find(k=>stands(...table(o,k,gapOf(o))));p.side0=pickSide(f);if(p.side0===undefined){if(f===hand)p.side0=0;else{cannot(p,f);p.food=null;return false}}}
   if((p.notice-=dt)>0){p.way=[];p.v=0;return true}
-  const bowl=f.k==="bowl",inHand=f===hand,[tx,tz]=table(f,p.side0,gapOf(f)),d=Math.hypot(tx-p.x,tz-p.z);
-  if(!p.eating){p.rush=p.fast*p.k.hurry;if(!inHand&&(p.tries+=dt)>13){cannot(p,f);over(1);return false}
+  const bowl=f.k==="bowl",inHand=f===hand;if(inHand&&!stands(...table(f,p.side0,gapOf(f)))){const alt=[0,.3,-.3,.6,-.6,.9,-.9,1.3,-1.3,1.8,-1.8,2.5,-2.5,Math.PI].find(k=>stands(...table(f,k,gapOf(f))));if(alt!==undefined)p.side0=alt}
+  let [tx,tz]=table(f,p.side0,gapOf(f));if(inHand){const tr=Math.hypot(tx,tz),tm=coast(Math.atan2(tx,tz))-50;if(tr>tm&&tr>0){tx*=tm/tr;tz*=tm/tr}}const d=Math.hypot(tx-p.x,tz-p.z);
+  if(!p.eating){p.rush=p.fast*p.k.hurry;if(inHand&&hand.quick>20)p.tries=0;if((p.tries+=dt)>13){if(!inHand)cannot(p,f);over(1);return false}
     if(d>(p.settle?16:8)){p.settle=0;if(!seek(p,tx,tz,5)){if(p.way.length)wander(p,dt);return true}}
     p.way=[];p.v=0;p.settle+=dt;const a=p.yaw+.92+turn,off=Math.abs(Math.atan2(Math.sin(a),Math.cos(a)));if(off>.45&&p.settle<1.8||p.settle<.12||inHand&&hand.quick>70)return true;
     p.eating=.001;p.bite=.5;p.meals=6;f.by=p;p.rush=0}

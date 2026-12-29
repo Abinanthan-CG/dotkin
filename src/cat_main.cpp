@@ -103,6 +103,15 @@ std::atomic<int> g_pointerStyle{0};     // 0=Classic Dot, 1=Minimal Dot, 2=Cross
 std::atomic<int> g_sizePreset{1};       // 0=Small(0.50), 1=Medium(0.65), 2=Large(0.82)
 std::atomic<uint32_t> g_lastRawMouseTick{0};
 DWORD g_lastTouchpadScrollTick = 0;
+bool g_hasTouchpadScroll = false;
+DWORD g_lastPhysicalWheelTick = 0;
+bool g_hasPhysicalWheel = false;
+bool g_nonIslandPaused = false;
+bool g_islandDragHeld = false;
+bool g_wasIslandPaused = false;
+bool g_needFreshRender = false;
+bool g_catLeftHeld = false;
+DWORD g_lastLeftDownTick = 0;
 
 POINT g_typingHidePt{0, 0};
 HANDLE g_guardPipe = INVALID_HANDLE_VALUE;
@@ -1469,25 +1478,73 @@ bool IsShortcutModifierHeld() {
            ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
 }
 
+bool IsLogicalLeftButtonDown() {
+    const int vk = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
+bool IsPointInIsland(HWND h, POINT cur) {
+    if (!h || !IsWindowVisible(h) || IsIconic(h)) return false;
+    RECT islRc{};
+    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &islRc, sizeof(islRc)))) {
+        if (!GetWindowRect(h, &islRc)) return false;
+    }
+    if (!PtInRect(&islRc, cur)) return false;
+    // Ensure no other visible, non-click-through window covers the island at cur (skip our own overlay/toast).
+    const DWORD selfPid = GetCurrentProcessId();
+    int hops = 0;
+    for (HWND w = GetWindow(h, GW_HWNDPREV); w && hops < 500; w = GetWindow(w, GW_HWNDPREV), ++hops) {
+        if (!IsWindowVisible(w) || IsIconic(w)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == selfPid) continue;
+        LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if ((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT)) continue;
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) continue;
+        RECT wr{};
+        if (FAILED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &wr, sizeof(wr)))) {
+            if (!GetWindowRect(w, &wr)) continue;
+        }
+        if (wr.right > wr.left && wr.bottom > wr.top && PtInRect(&wr, cur)) return false;
+    }
+    return true;
+}
+
+bool IsInputPausedAt(POINT cur) {
+    if (g_paused.load() || g_nonIslandPaused || g_island.film.load()) return true;
+    if (g_islandDragHeld && IsLogicalLeftButtonDown()) return true;
+    return IsPointInIsland(g_island.hwnd.load(), cur);
+}
+
 void DrainMouseHookEvents() {
     cat::MouseEvent ev{};
     while (g_mouseHook.Pop(ev)) {
         g_lastRawMouseTick.store(ev.tick);
         if (ev.kind == cat::MouseEventKind::LeftUp) {
-            if (g_paused.load()) {
-                g_cat->LeftUp();
-                continue;
-            }
+            g_islandDragHeld = false;
+            g_catLeftHeld = false;
+            g_cat->LeftUp();
+            continue;
         }
-        if (g_paused.load()) continue;
+        const POINT evPt{ev.x, ev.y};
+        if (ev.kind == cat::MouseEventKind::LeftDown) {
+            g_islandDragHeld = !g_nonIslandPaused && !g_paused.load() && !g_island.film.load() &&
+                               IsPointInIsland(g_island.hwnd.load(), evPt);
+        }
+        if (IsInputPausedAt(evPt)) continue;
+        if (g_wasIslandPaused) {
+            g_wasIslandPaused = false;
+            g_needFreshRender = true;
+            g_cat->Reset(static_cast<float>(ev.x), static_cast<float>(ev.y));
+        }
 
         g_typingHidden.store(false);
         switch (ev.kind) {
             case cat::MouseEventKind::LeftDown:
+                g_catLeftHeld = true;
+                g_lastLeftDownTick = ev.tick;
                 g_cat->LeftDown(static_cast<float>(ev.x), static_cast<float>(ev.y));
-                break;
-            case cat::MouseEventKind::LeftUp:
-                g_cat->LeftUp();
                 break;
             case cat::MouseEventKind::RightDown:
                 g_cat->RightDown(static_cast<float>(ev.x), static_cast<float>(ev.y));
@@ -1497,8 +1554,10 @@ void DrainMouseHookEvents() {
                 break;
             case cat::MouseEventKind::Wheel:
             case cat::MouseEventKind::HWheel:
-                // Avoid double-boosting when Precision Touchpad HID already emitted this scroll tick.
-                if (static_cast<DWORD>(ev.tick - g_lastTouchpadScrollTick) >= 75) {
+                // Avoid double-boosting when Precision Touchpad HID already emitted this scroll tick,
+                // without suppressing a real physical mouse wheel or underflowing across tick order.
+                if (cat::ShouldDeliverHookWheel(ev.tick, g_hasTouchpadScroll, g_lastTouchpadScrollTick,
+                                                g_hasPhysicalWheel, g_lastPhysicalWheelTick)) {
                     g_cat->Wheel(static_cast<float>(ev.delta) / 120.0f);
                 }
                 break;
@@ -1534,12 +1593,22 @@ void HandleRawInput(HRAWINPUT hRaw) {
         if (isTouchpad) {
             g_lastRawMouseTick.store(nowTick);
         }
-        if (g_paused.load()) {
+        POINT cur{};
+        const bool pausedNow = g_paused.load() || g_nonIslandPaused || g_island.film.load() ||
+                               (g_islandDragHeld && IsLogicalLeftButtonDown()) ||
+                               (GetCursorPos(&cur) && IsPointInIsland(g_island.hwnd.load(), cur));
+        if (pausedNow) {
             g_touchpad.Reset();
             return;
         }
         if (tpWheel != 0) {
+            if (g_wasIslandPaused && GetCursorPos(&cur)) {
+                g_wasIslandPaused = false;
+                g_needFreshRender = true;
+                g_cat->Reset(static_cast<float>(cur.x), static_cast<float>(cur.y));
+            }
             g_lastTouchpadScrollTick = nowTick;
+            g_hasTouchpadScroll = true;
             g_typingHidden.store(false);
             g_cat->Wheel(static_cast<float>(tpWheel) / 120.0f);
         }
@@ -1547,45 +1616,60 @@ void HandleRawInput(HRAWINPUT hRaw) {
     }
     if (raw->header.dwType != RIM_TYPEMOUSE) return;
 
+    const DWORD nowTick = GetTickCount();
     const USHORT flags = raw->data.mouse.usButtonFlags;
     if (flags != 0 || raw->data.mouse.lLastX != 0 || raw->data.mouse.lLastY != 0) {
-        g_lastRawMouseTick.store(GetTickCount());
+        g_lastRawMouseTick.store(nowTick);
+        if (raw->header.hDevice != nullptr) {
+            g_mouseHook.NoteRawMouseActivity(nowTick);
+            if (flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) {
+                g_lastPhysicalWheelTick = nowTick;
+                g_hasPhysicalWheel = true;
+            }
+        }
     }
     // Where the hand goes, also when the pointer is stopped by the edge of the screen. Pens and remote desktop send places instead.
     if (!(raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
         g_cat->Hand(static_cast<float>(raw->data.mouse.lLastX), static_cast<float>(raw->data.mouse.lLastY));
     }
 
-    // When the dedicated low-level mouse hook is active, it handles all mouse + Precision Touchpad
-    // clicks/taps/drags/wheels uniformly without duplicating events. Keep Raw Input as fallback.
+    // When the dedicated low-level mouse hook is active and healthy, it handles all mouse + Precision Touchpad
+    // clicks/taps/drags/wheels uniformly without duplicating events. Keep Raw Input as live fallback.
     if (g_mouseHook.IsActive()) return;
 
     if (flags & RI_MOUSE_LEFT_BUTTON_UP) {
-        if (g_paused.load()) {
-            g_cat->LeftUp();
-            return;
-        }
+        g_islandDragHeld = false;
+        g_catLeftHeld = false;
+        g_cat->LeftUp();
     }
-    if (g_paused.load() || flags == 0) return;
+    if (flags == 0) return;
+
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return;
+    if (flags & RI_MOUSE_LEFT_BUTTON_DOWN) {
+        g_islandDragHeld = !g_nonIslandPaused && !g_paused.load() && !g_island.film.load() &&
+                           IsPointInIsland(g_island.hwnd.load(), pt);
+    }
+    if (IsInputPausedAt(pt)) return;
+    if (g_wasIslandPaused) {
+        g_wasIslandPaused = false;
+        g_needFreshRender = true;
+        g_cat->Reset(static_cast<float>(pt.x), static_cast<float>(pt.y));
+    }
 
     // Any mouse click or scroll wakes the cat immediately from typing-ghost.
     g_typingHidden.store(false);
 
-    if (flags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN)) {
-        POINT pt{};
-        GetCursorPos(&pt);
-        if (flags & RI_MOUSE_LEFT_BUTTON_DOWN) {
-            g_cat->LeftDown(static_cast<float>(pt.x), static_cast<float>(pt.y));
-        }
-        if (flags & RI_MOUSE_RIGHT_BUTTON_DOWN) {
-            g_cat->RightDown(static_cast<float>(pt.x), static_cast<float>(pt.y));
-        }
-        if (flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) {
-            g_cat->MiddleDown(static_cast<float>(pt.x), static_cast<float>(pt.y));
-        }
+    if (flags & RI_MOUSE_LEFT_BUTTON_DOWN) {
+        g_catLeftHeld = true;
+        g_lastLeftDownTick = nowTick;
+        g_cat->LeftDown(static_cast<float>(pt.x), static_cast<float>(pt.y));
     }
-    if (flags & RI_MOUSE_LEFT_BUTTON_UP) {
-        g_cat->LeftUp();
+    if (flags & RI_MOUSE_RIGHT_BUTTON_DOWN) {
+        g_cat->RightDown(static_cast<float>(pt.x), static_cast<float>(pt.y));
+    }
+    if (flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) {
+        g_cat->MiddleDown(static_cast<float>(pt.x), static_cast<float>(pt.y));
     }
     if (flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) {
         SHORT wheelDelta = static_cast<SHORT>(raw->data.mouse.usButtonData);
@@ -1648,7 +1732,13 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             return TRUE;
         case WM_WTSSESSION_CHANGE:
-            if (wParam == WTS_SESSION_LOCK) g_locked = true;
+            if (wParam == WTS_SESSION_LOCK) {
+                g_locked = true;
+                g_nonIslandPaused = true;
+                g_islandDragHeld = false;
+                g_catLeftHeld = false;
+                g_cat->LeftUp();
+            }
             if (wParam == WTS_SESSION_UNLOCK) {
                 g_locked = false;
                 g_powerResumed.store(true);
@@ -1942,7 +2032,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     bool fullscreenPaused = false;
     bool appPaused = false;
     bool islandPaused = false;
-    bool wasIslandPaused = false;
     bool onPopupMenu = false;
 
     POINT prevPollPt = startPt;
@@ -1972,37 +2061,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     auto isCursorInIsland = [&]() -> bool {
         HWND h = g_island.hwnd.load();
-        if (!h || !IsWindowVisible(h) || IsIconic(h)) return false;
+        if (!h || !IsWindowVisible(h) || IsIconic(h)) {
+            g_islandDragHeld = false;
+            return false;
+        }
         if (g_island.film.load()) return true;
-        // Keep paused if the user started dragging inside the island (spinning, moving decor, or moving the window)
-        // and briefly sweeps outside the border before releasing the button.
-        if (wasIslandPaused && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)) return true;
+        if (g_islandDragHeld) {
+            if (IsLogicalLeftButtonDown()) return true;
+            g_islandDragHeld = false;
+        }
         POINT cur{};
         if (!GetCursorPos(&cur)) return false;
-        RECT islRc{};
-        if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &islRc, sizeof(islRc)))) {
-            if (!GetWindowRect(h, &islRc)) return false;
-        }
-        if (!PtInRect(&islRc, cur)) return false;
-        // Ensure no other visible, non-click-through window covers the island at cur (skip our own overlay/toast).
-        const DWORD selfPid = GetCurrentProcessId();
-        int hops = 0;
-        for (HWND w = GetWindow(h, GW_HWNDPREV); w && hops < 500; w = GetWindow(w, GW_HWNDPREV), ++hops) {
-            if (!IsWindowVisible(w) || IsIconic(w)) continue;
-            DWORD pid = 0;
-            GetWindowThreadProcessId(w, &pid);
-            if (pid == selfPid) continue;
-            LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
-            if ((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT)) continue;
-            DWORD cloaked = 0;
-            if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) continue;
-            RECT wr{};
-            if (FAILED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &wr, sizeof(wr)))) {
-                if (!GetWindowRect(w, &wr)) continue;
-            }
-            if (wr.right > wr.left && wr.bottom > wr.top && PtInRect(&wr, cur)) return false;
-        }
-        return true;
+        return IsPointInIsland(h, cur);
     };
 
     while (g_running.load()) {
@@ -2016,14 +2086,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         if (g_powerResumed.exchange(false)) {
             osCursors.Load();
             g_cursorSwapped.store(false);
+            if (!IsLogicalLeftButtonDown()) {
+                g_islandDragHeld = false;
+                g_catLeftHeld = false;
+                g_cat->LeftUp();
+            }
             QueryPerformanceCounter(&lastTime);
             hasRenderedOnce = false;
         }
 
         g_toast.Update();
 
+        g_nonIslandPaused = g_paused.load() || fullscreenPaused || appPaused || g_locked;
         islandPaused = isCursorInIsland();
-        bool contextPaused = g_paused.load() || fullscreenPaused || appPaused || islandPaused || g_locked;
+        bool contextPaused = g_nonIslandPaused || islandPaused;
         if (contextPaused && !g_toast.IsActive()) {
             // While hovering inside the island, poll at ~60 Hz so leaving wakes the pet immediately without waking on every raw mouse tick.
             const DWORD waitMs = islandPaused ? 16 : 250;
@@ -2065,6 +2141,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             }
             appPaused = (!fgExe.empty() && g_pausedApps.find(fgExe) != g_pausedApps.end());
             fullscreenPaused = g_island.film.load() || IsFullscreenAppActive(fg);
+            g_nonIslandPaused = g_paused.load() || fullscreenPaused || appPaused || g_locked;
             pace.AskScreen();
         }
 
@@ -2090,13 +2167,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         // Keylogger-free typing activity detection via GetLastInputInfo (compares session input tick vs last mouse/touchpad tick).
         // Uses a 55ms confirmation window so Precision Touchpad taps (whose GetLastInputInfo tick can lead WM_INPUT by a few ms)
         // never falsely trigger typing-ghost shrink before the click lands.
+        const DWORD nowTick32 = GetTickCount();
+        // Reconcile missed LeftUp (e.g., released on lock screen or UAC secure desktop).
+        if (g_catLeftHeld && !IsLogicalLeftButtonDown() && static_cast<DWORD>(nowTick32 - g_lastLeftDownTick) > 100) {
+            g_catLeftHeld = false;
+            g_cat->LeftUp();
+        }
+
         LASTINPUTINFO lii{};
         lii.cbSize = sizeof(lii);
         if (GetLastInputInfo(&lii)) {
-            if (static_cast<int32_t>(lii.dwTime - lastInputTick) > 0) {
-                lastInputTick = lii.dwTime;
-                uint32_t mouseTick = g_lastRawMouseTick.load();
-                bool nonMouseInput = static_cast<int32_t>(lii.dwTime - mouseTick) > 35;
+            const uint32_t mouseTick = g_lastRawMouseTick.load();
+            if (lii.dwTime != lastInputTick) {
+                const bool nonMouseInput = cat::IsNewNonMouseInput(lii.dwTime, lastInputTick, mouseTick, nowTick32);
                 bool fgJustChanged = (nowMs - lastFgChangeMs) < 150;
                 if (nonMouseInput && !fgJustChanged && !IsShortcutModifierHeld()) {
                     if (!pendingTypeActive) {
@@ -2113,7 +2196,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
         if (pendingTypeActive) {
             uint32_t mouseTick = g_lastRawMouseTick.load();
-            if (static_cast<int32_t>(pendingTypeTick - mouseTick) <= 35 || IsShortcutModifierHeld()) {
+            const uint32_t mouseAge = static_cast<uint32_t>(nowTick32 - mouseTick);
+            const bool mouseCaughtUp = (mouseAge < 1000u && static_cast<int32_t>(pendingTypeTick - mouseTick) <= 35);
+            if (mouseCaughtUp || IsShortcutModifierHeld()) {
                 pendingTypeActive = false;
             } else if ((nowMs - pendingTypeDetectedMs) >= 55) {
                 pendingTypeActive = false;
@@ -2130,8 +2215,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         bool typingActive = g_typingHidden.load();
         // Windows SPI_SETMOUSEVANISH clears CURSOR_SHOWING while typing; keep the cat visible as a ghost instead of vanishing it.
         bool vanishedByTyping = !osCursorVisible && typingActive;
+        g_nonIslandPaused = g_paused.load() || fullscreenPaused || appPaused || g_locked;
         islandPaused = isCursorInIsland();
-        contextPaused = g_paused.load() || fullscreenPaused || appPaused || islandPaused || g_locked;
+        contextPaused = g_nonIslandPaused || islandPaused;
         bool hardHidden = contextPaused || (!osCursorVisible && !vanishedByTyping);
 
         cursorGone = hardHidden && !contextPaused;
@@ -2143,16 +2229,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             if (contextPaused) {
                 RestoreSystemCursorsOnly();
             }
-            wasIslandPaused = islandPaused;
+            g_wasIslandPaused = islandPaused;
             calm = false;
             g_cat->ForgetHand();
             QueryPerformanceCounter(&lastTime);
             continue;
         }
-        if (wasIslandPaused) {
-            wasIslandPaused = false;
+        if (g_wasIslandPaused) {
+            g_wasIslandPaused = false;
             g_typingHidden.store(false);
             g_cat->Reset(static_cast<float>(pt.x), static_cast<float>(pt.y));
+            hasRenderedOnce = false;
+            lastDoing.clear();
+        }
+        if (g_needFreshRender) {
+            g_needFreshRender = false;
             hasRenderedOnce = false;
             lastDoing.clear();
         }

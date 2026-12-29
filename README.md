@@ -14,7 +14,7 @@
 
   <p>
     <a href="https://github.com/Abinanthan-CG/dotkin/releases/latest">
-      <img src="https://img.shields.io/badge/Download_Dotkin_v2.0.0-Windows_10_%2F_11_x64-e9b53a?style=for-the-badge&logo=windows&logoColor=141019&labelColor=141019" alt="Download Dotkin v2.0.0 for Windows">
+      <img src="https://img.shields.io/badge/Download_Dotkin_v2.0.1-Windows_10_%2F_11_x64-e9b53a?style=for-the-badge&logo=windows&logoColor=141019&labelColor=141019" alt="Download Dotkin v2.0.1 for Windows">
     </a>
   </p>
 
@@ -173,9 +173,9 @@ Grab the latest Windows x64 build from **[Releases](https://github.com/Abinantha
 
 | Edition | File | Best For |
 | :--- | :--- | :--- |
-| **Windows Installer** *(Recommended)* | `Dotkin-Setup-2.0.0.exe` | One-click install with Start Menu shortcuts, optional **Start with Windows**, and clean uninstall. Works on every Windows 10/11 PC. |
-| **Portable Zip** | `Dotkin-v2.0.0-portable-x64.zip` | Extract all files and run `Dotkin.exe` &mdash; no installer or admin rights needed. |
-| **UIAccess Bundle** *(Power Users)* | `Dotkin-v2.0.0-uiaccess-unsigned-x64.zip` | Draws in the `ZBID_UIACCESS` band above elevated windows, Start Menu, Quick Settings, and notifications. Run `install-dotkin.ps1` as Administrator for personal local signing (ephemeral local cert; private key deleted immediately). |
+| **Windows Installer** *(Recommended)* | `Dotkin-Setup-2.0.1.exe` | One-click install with Start Menu shortcuts, optional **Start with Windows**, and clean uninstall. Works on every Windows 10/11 PC. |
+| **Portable Zip** | `Dotkin-v2.0.1-portable-x64.zip` | Extract all files and run `Dotkin.exe` &mdash; no installer or admin rights needed. |
+| **UIAccess Bundle** *(Power Users)* | `Dotkin-v2.0.1-uiaccess-unsigned-x64.zip` | Draws in the `ZBID_UIACCESS` band above elevated windows, Start Menu, Quick Settings, and notifications. Run `install-dotkin.ps1` as Administrator for personal local signing (ephemeral local cert; private key deleted immediately). |
 | **Checksums** | `SHA256SUMS.txt` | Verify any downloaded archive or installer with `Get-FileHash`. |
 
 > **First run:** Dotkin opens with a short intro film (click or press `Esc` to skip) and a quick 4-step walkthrough hosted by VOID EATER. Settings live locally in `%LOCALAPPDATA%\Dotkin\settings.ini`.
@@ -223,7 +223,7 @@ Because Dotkin is a free hobby project distributed **without a paid EV code-sign
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 # Package installer, portable ZIP, UIAccess ZIP, and SHA256SUMS.txt into dist\
-powershell -NoProfile -ExecutionPolicy Bypass -File .\package-release.ps1 -Version 2.0.0
+powershell -NoProfile -ExecutionPolicy Bypass -File .\package-release.ps1 -Version 2.0.1
 ```
 
 ---

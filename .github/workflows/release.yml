@@ -10,7 +10,7 @@ on:
       version:
         description: 'Release version (e.g. 2.0.0)'
         required: false
-        default: '2.0.0'
+        default: '2.0.1'
 
 permissions:
   contents: write
@@ -31,7 +31,7 @@ jobs:
           } elseif ('${{ github.event.inputs.version }}' -ne '') {
             $v = '${{ github.event.inputs.version }}'
           } else {
-            $v = '2.0.0'
+            $v = '2.0.1'
           }
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
@@ -82,6 +82,11 @@ jobs:
           }
           Write-Host "Using WASM_CLANG=$found"
           "WASM_CLANG=$found" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Run Regression Tests
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run-tests.ps1
 
       - name: Build & Package
         shell: pwsh

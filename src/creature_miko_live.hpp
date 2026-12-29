@@ -161,7 +161,8 @@ private:
 
     // How much of each there is, 0 to 1, and how far it has come in it.
     float walk_ = 0.0f, run_ = 0.0f, push_ = 0.0f, go_ = 0.0f, scroll_ = 0.0f, knead_ = 0.0f, reach_ = 0.0f;
-    float walked_ = 0.0f, ran_ = 0.0f, shoved_ = 0.0f, clock_ = 0.0f;
+    float walked_ = 0.0f, ran_ = 0.0f, shoved_ = 0.0f;
+    double clock_ = 0.0;
 
     Now now{}, below_{}, from_{};
     float melted_ = 1.0f, melts_ = 1.0f, fright_ = 0.0f, lands_ = 0.0f;
@@ -258,7 +259,9 @@ private:
     }
 
     void Decide(float dt, bool locked) {
-        clock_ += dt;
+        clock_ += static_cast<double>(dt);
+        if (clock_ >= 14400.0) clock_ -= 14400.0;
+        else if (walk_ <= 0.0f && push_ <= 0.0f && clock_ >= 1800.0) clock_ -= 1800.0;
         for (size_t i = 0; i < hit_.size(); ++i) {
             Hit& h = hit_[i];
             h.t = std::min(h.t + dt, 1e6f);
@@ -328,7 +331,7 @@ private:
         now_ = 0.0;
         stirredAt_ = handAt_ = -1e9;
         counter_ = {};
-        clock_ = 0.0f;
+        clock_ = 0.0;
     }
 
     void Compose(float dt) {
@@ -361,10 +364,11 @@ private:
         const float push = Soft(push_), sits = 1.0f - Smoothstep(0.0f, 0.8f, n.curl.front);
         Knead(m, p, dough_, Soft(knead_) * sits);
         Scroll(m, p, scrolled_, Soft(scroll_) * sits);
-        Walk(m, p, walked_, Soft(walk_), 1.0f - fright_, clock_);
+        const float clk = static_cast<float>(clock_);
+        Walk(m, p, walked_, Soft(walk_), 1.0f - fright_, clk);
         Run(m, p, ran_, Soft(run_));
         for (size_t i = hit_.size(); i-- > 0;) Press(m, p, hit_[i].paw, hit_[i].t, hit_[i].held, Soft(hit_[i].much) * (1.0f - push));
-        Push(m, p, shoved_, push, Soft(go_), clock_);
+        Push(m, p, shoved_, push, Soft(go_), clk);
         now = n;
     }
 };

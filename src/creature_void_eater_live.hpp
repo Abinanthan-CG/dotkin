@@ -43,12 +43,13 @@ public:
     void RightDown(float x, float y) override { Click(-1, x, y); }
     void MiddleDown(float x, float y) override { Click(0, x, y); }
     void Wheel(float notches) override {
-        if (notches == 0.0f || doing_ == Doing::kDrag || Melted()) return;
+        if (notches == 0.0f || (doing_ == Doing::kDrag && letGo_ >= kNever) || Melted()) return;
         if (goes_ && now_ - stirredAt_ < 0.12) return;   // the mouse is on its way, that goes first
         const float t = Now();
         if (movedOn_ < kNever) {
             if (t - movedOn_ < 0.12f) return;
             scrolls_ = 0;
+            movedOn_ = kNever;
         }
         if (scrolls_ == 0) {
             scrollX_ = x_;
@@ -209,6 +210,7 @@ private:
         Disturbed();
         if (doing_ != Doing::kRest) Stand(0.10f);
         scrolls_ = 0;
+        movedOn_ = kNever;
         if (blows_ == static_cast<int>(blow_.size())) {
             std::copy(blow_.begin() + 1, blow_.end(), blow_.begin());
             --blows_;
@@ -225,6 +227,7 @@ private:
             shaken_ = {t, 1e9f};
             onWay_ = kNever;
             scrolls_ = 0;
+            movedOn_ = kNever;
             Stand(0.10f);
         }
         if (!on && shaking_) {
@@ -294,10 +297,22 @@ private:
 
     void Decide(float dt, float size, float dpi) {
         const float t = Now();
+        // The waiting cursor. Update before any early drag return so loading rings never freeze mid-drag.
+        busyFor_ = busy_ ? busyFor_ + dt : 0.0f;
+        if (loadAt_ >= kNever && busyFor_ > 0.15f) {
+            loadAt_ = t;
+            loaded_ = kNever;
+        }
+        if (loadAt_ < kNever && !busy_) loaded_ = std::min(loaded_, t - loadAt_);
+        if (loadAt_ < kNever && loaded_ < kNever && t - loadAt_ > loaded_ + kLoadedSeconds) loadAt_ = kNever;
+
         // The wheel: over as soon as the mouse goes on its way.
         if (scrolls_ > 0) {
             if (movedOn_ >= kNever && FastHypot(x_ - scrollX_, y_ - scrollY_) > 12.0f * dpi) movedOn_ = t;
-            if (t - scroll_[scrolls_ - 1].at > 1.0f || t - movedOn_ > 0.30f) scrolls_ = 0;
+            if (t - scroll_[scrolls_ - 1].at > 1.0f || t - movedOn_ > 0.30f) {
+                scrolls_ = 0;
+                movedOn_ = kNever;
+            }
         }
         // A click: the blow is always seen; then the mouse may take over.
         const bool struck = blows_ == 0 || t - blow_[blows_ - 1].at > 0.17f;
@@ -314,6 +329,7 @@ private:
                 letGo_ = kNever;
                 hauls_ = moved;
                 blows_ = scrolls_ = 0;
+                movedOn_ = kNever;
                 walkT_ = 0.0f;
                 steady_ = false;
                 trip_ = {};
@@ -366,20 +382,13 @@ private:
             else rest_ = 0.0f;
             if (now_ > 1800.0 && Calm()) StartAgain();
         }
-        // The waiting cursor. A short flash of it is not worth a look.
-        busyFor_ = busy_ ? busyFor_ + dt : 0.0f;
-        if (loadAt_ >= kNever && busyFor_ > 0.15f) {
-            loadAt_ = t;
-            loaded_ = kNever;
-        }
-        if (loadAt_ < kNever && !busy_) loaded_ = std::min(loaded_, t - loadAt_);
-        if (loadAt_ < kNever && loaded_ < kNever && t - loadAt_ > loaded_ + kLoadedSeconds) loadAt_ = kNever;
     }
 
     void StartAgain() {
         Change(0.6f);
         now_ = pushedAt_ = changedAt_ = 0.0;
         stirredAt_ = handAt_ = -1e9;
+        movedOn_ = onWay_ = loadAt_ = loaded_ = kNever;
         counter_ = {};
         if (rest_ > LiesFrom() + kLieSeconds) rest_ = LiesFrom() + kLieSeconds;
     }
